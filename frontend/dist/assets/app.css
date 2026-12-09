@@ -368,3 +368,32 @@ html,body,#root{max-width:100%;overflow-x:clip}
 }
 @media(max-width:355px){.sora-photo-toolbar .sora-photo-zoom-label{display:none}.sora-photo-toolbar{gap:4px}.sora-photo-details{max-width:110px}}
 @media(prefers-reduced-motion:reduce){.sora-photo-viewer,.sora-photo-stage img,.sora-photo-toolbar button,.sora-photo-nav{animation:none;transition:none}}
+
+/* SoraChat message body bidi alignment.
+   The input already uses dir="auto"; a sent message must follow the direction
+   of its own first strong character, never the application's locale.
+   Preserve compact inline timestamps in browsers with :has() + :dir().
+   Older browsers still get correct alignment via a block-level fallback. */
+.bubble .bubble-body{
+  display:block;
+  text-align:start;
+  unicode-bidi:plaintext;
+}
+.bubble blockquote span[dir="auto"]{
+  text-align:start;
+  unicode-bidi:plaintext;
+}
+/* Status ticks and the time remain at the physical right edge for both scripts. */
+.bubble .msg-meta{
+  float:right;
+  direction:ltr;
+}
+@supports selector(.bubble:has(> .bubble-body:dir(rtl))){
+  .bubble .bubble-body{display:inline;}
+  .bubble:has(> .bubble-body:dir(rtl)){text-align:right;}
+  .bubble:has(> .bubble-body:dir(ltr)){text-align:left;}
+  /* Do not let the body direction realign an unrelated quote or sender name. */
+  .bubble:has(> .bubble-body) .sender-name,
+  .bubble:has(> .bubble-body) .forwarded,
+  .bubble:has(> .bubble-body) blockquote{text-align:start;}
+}
