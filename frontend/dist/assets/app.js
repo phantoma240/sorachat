@@ -42,16 +42,21 @@ const lucide_react_1 = __require(16);
 const lang_1 = __require(17);
 const api_1 = __require(19);
 const common_1 = __require(20);
-const calls_1 = __require(21);
-const sidebar_1 = __require(23);
-const thread_1 = __require(24);
-const dialogs_1 = __require(25);
+const presence_1 = __require(21);
+const calls_1 = __require(22);
+const sidebar_1 = __require(24);
+const thread_1 = __require(27);
+const dialogs_1 = __require(31);
 
 function Login({ success }) {
     const [user, setUser] = (0, react_1.useState)(''), [password, setPassword] = (0, react_1.useState)(''), [show, setShow] = (0, react_1.useState)(false), [busy, setBusy] = (0, react_1.useState)(false), [error, setError] = (0, react_1.useState)('');
     async function submit(e) { e.preventDefault(); if (busy)
         return; setBusy(true); setError(''); try {
         await (0, api_1.api)('/login', { username: user, password });
+        const active = document.activeElement;
+        if (active instanceof HTMLElement)
+            active.blur();
+        await new Promise(resolve => requestAnimationFrame(() => resolve()));
         await success();
     }
     catch (e) {
@@ -89,10 +94,105 @@ function App() {
 function Workspace({ initial }) {
     const [data, setData] = (0, react_1.useState)(initial), [tab, setTab] = (0, react_1.useState)('chats'), [active, setActive] = (0, react_1.useState)(null), [open, setOpen] = (0, react_1.useState)(false);
     const [dialog, setDialog] = (0, react_1.useState)(null), [connected, setConnected] = (0, react_1.useState)(false), [toast, setToast] = (0, react_1.useState)(''), [revision, setRev] = (0, react_1.useState)(0);
+    const [banner, setBanner] = (0, react_1.useState)(null);
+    const dataRef = (0, react_1.useRef)(data), viewRef = (0, react_1.useRef)({ active, open });
+    dataRef.current = data;
+    viewRef.current = { active, open };
+    const checkSecurity = (0, react_1.useCallback)(async () => {
+        const alerts = await (0, api_1.api)('/security-alerts');
+        const unread = alerts.filter(a => !a.seen);
+        if (unread.length) {
+            setBanner({ id: 'security:' + unread[0].id, kind: 'security', title: (0, lang_1.t)('New sign-in to your account'), context: (0, lang_1.t)('Security alerts'), body: (0, presence_1.shortDevice)(unread[0].agent) });
+            await (0, api_1.api)('/security-alerts/seen', { ids: unread.map(a => a.id) });
+        }
+    }, []);
     const current = (0, react_1.useRef)(true), inflight = (0, react_1.useRef)(null), again = (0, react_1.useRef)(false);
     const say = (0, react_1.useCallback)((msg) => setToast(msg), []);
     (0, react_1.useEffect)(() => { if (!toast)
         return; const id = setTimeout(() => setToast(''), 4200); return () => clearTimeout(id); }, [toast]);
+    (0, react_1.useEffect)(() => { if (!banner)
+        return; const id = setTimeout(() => setBanner(null), 6800); return () => clearTimeout(id); }, [banner]);
+    (0, react_1.useEffect)(() => { checkSecurity().catch(() => { }); }, [checkSecurity]);
+    // Mobile browsers publish viewport changes in several phases during rotation and
+    // while the software keyboard opens/closes. Keep a keyboard-free baseline for
+    // each orientation so rotating a focused composer cannot strand the footer below
+    // the visual viewport. The full app still uses the normal dynamic viewport when
+    // the keyboard is closed, which avoids double-counting iOS safe-area reservations.
+    (0, react_1.useEffect)(() => {
+        const root = document.documentElement, vv = window.visualViewport;
+        if (!vv)
+            return;
+        let raf = 0;
+        const baselines = { portrait: 0, landscape: 0 };
+        const orientationTimers = new Set();
+        const reset = () => {
+            root.style.removeProperty('--sora-visible-height');
+            root.style.removeProperty('--sora-visible-top');
+            root.classList.remove('sora-keyboard-visible');
+        };
+        const orientationKey = () => window.innerWidth > window.innerHeight ? 'landscape' : 'portrait';
+        const editingNow = () => {
+            const focus = document.activeElement;
+            return focus instanceof HTMLInputElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLSelectElement || !!focus?.closest('[contenteditable="true"]');
+        };
+        const update = () => {
+            cancelAnimationFrame(raf);
+            raf = requestAnimationFrame(() => {
+                if (!window.matchMedia(common_1.mobileLayoutQuery).matches) {
+                    reset();
+                    return;
+                }
+                const key = orientationKey(), visualHeight = Math.max(1, Math.round(vv.height));
+                const visualTop = Math.max(0, Math.round(vv.offsetTop));
+                const layoutHeight = Math.max(document.documentElement.clientHeight || 0, window.innerHeight || 0);
+                const layoutGap = Math.max(0, layoutHeight - visualHeight - visualTop);
+                const screenAxis = key === 'landscape' ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+                const editing = editingNow();
+                // A large layout/visual gap is the normal signal. The orientation-specific
+                // baseline covers browsers that shrink innerHeight together with the keyboard.
+                // The screen-ratio fallback handles the first focused rotation before a
+                // keyboard-free baseline exists for the new orientation.
+                const baseline = baselines[key];
+                const baselineGap = baseline ? baseline - visualHeight : 0;
+                const severeShrink = screenAxis > 0 && visualHeight < screenAxis * .72;
+                const keyboard = editing && vv.scale <= 1.05 && (layoutGap > 110 || baselineGap > 110 || severeShrink);
+                if (!keyboard) {
+                    // Refresh the baseline whenever the keyboard is definitely absent. This also
+                    // corrects stale portrait/landscape values after browser chrome settles.
+                    if (!editing || layoutGap < 70)
+                        baselines[key] = visualHeight;
+                    reset();
+                    return;
+                }
+                root.style.setProperty('--sora-visible-height', Math.max(180, visualHeight) + 'px');
+                root.style.setProperty('--sora-visible-top', visualTop + 'px');
+                root.classList.add('sora-keyboard-visible');
+            });
+        };
+        const scheduleOrientation = () => {
+            for (const timer of orientationTimers)
+                clearTimeout(timer);
+            orientationTimers.clear();
+            reset();
+            update();
+            // Safari/WKWebView and Chromium can publish intermediate rotation geometry.
+            // Re-measure across the settling window instead of trusting one event.
+            for (const delay of [60, 180, 420]) {
+                const timer = setTimeout(() => { orientationTimers.delete(timer); update(); }, delay);
+                orientationTimers.add(timer);
+            }
+        };
+        update();
+        vv.addEventListener('resize', update);
+        vv.addEventListener('scroll', update);
+        window.addEventListener('resize', update);
+        window.addEventListener('orientationchange', scheduleOrientation);
+        window.addEventListener('pageshow', update);
+        document.addEventListener('focusin', update);
+        document.addEventListener('focusout', update);
+        return () => { for (const timer of orientationTimers)
+            clearTimeout(timer); orientationTimers.clear(); cancelAnimationFrame(raf); vv.removeEventListener('resize', update); vv.removeEventListener('scroll', update); window.removeEventListener('resize', update); window.removeEventListener('orientationchange', scheduleOrientation); window.removeEventListener('pageshow', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); reset(); };
+    }, []);
     const refresh = (0, react_1.useCallback)(async () => {
         if (inflight.current) {
             again.current = true;
@@ -121,7 +221,7 @@ function Workspace({ initial }) {
         function later() { if (update)
             return; update = setTimeout(() => { update = undefined; refresh(); }, 65); }
         function connect() {
-            if (stopped || socket && socket.readyState < 2)
+            if (stopped || document.hidden || socket && socket.readyState < 2)
                 return;
             const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/hubs/chat');
             socket = ws;
@@ -142,6 +242,26 @@ function Workspace({ initial }) {
                     return;
                 }
                 window.dispatchEvent(new CustomEvent('sora-event', { detail: v }));
+                if (v.type === 'security')
+                    checkSecurity().catch(() => { });
+                const snap = dataRef.current, room = snap.rooms.find(r => r.id === v.room);
+                if (!document.hidden && room && !room.muted && v.sender !== snap.me.id && v.type === 'message' && !(viewRef.current.open && viewRef.current.active === room.id)) {
+                    const person = snap.people.find(p => p.id === v.sender);
+                    const preview = typeof v.preview === 'string' ? v.preview.trim().slice(0, 180) : '';
+                    const attachment = v.kind === 'photo' ? (0, lang_1.t)('Photo') : v.kind === 'video' ? (0, lang_1.t)('Video') : v.kind === 'audio' ? (0, lang_1.t)('Voice message') : v.kind === 'document' ? (0, lang_1.t)('Document') : '';
+                    const sender = typeof v.sender === 'string' ? v.sender : undefined;
+                    setBanner(previous => ({
+                        id: typeof v.id === 'string' ? 'message:' + v.id : 'message:' + Date.now(), kind: 'message', room: room.id, sender,
+                        title: person?.name || room.title || 'SoraChat',
+                        context: ['group', 'channel'].includes(room.kind) && room.title ? room.title : (0, lang_1.t)('New message'),
+                        body: preview || attachment || (0, lang_1.t)('New message'),
+                        count: previous?.kind === 'message' && previous.room === room.id ? (previous.count || 1) + 1 : 1
+                    }));
+                }
+                if (!document.hidden && room && !room.muted && v.type === 'member' && v.user !== snap.me.id) {
+                    const member = snap.people.find(p => p.id === v.user), sender = typeof v.user === 'string' ? v.user : undefined;
+                    setBanner({ id: typeof v.id === 'string' ? 'member:' + v.id : 'member:' + Date.now(), kind: 'member', room: room.id, sender, title: member?.name || (0, lang_1.t)('Member'), context: room.title || (0, lang_1.t)('New group member'), body: (0, lang_1.t)('New group member') });
+                }
                 if (!['signal', 'typing'].includes(v.type))
                     later();
             };
@@ -149,20 +269,21 @@ function Workspace({ initial }) {
                 return; setConnected(false); if (e.code === 4001) {
                 window.dispatchEvent(new Event('sora-signed-out'));
                 return;
-            } later(); retry = setTimeout(connect, delay); delay = Math.min(8000, delay * 2); };
+            } if (document.hidden)
+                return; later(); retry = setTimeout(connect, delay); delay = Math.min(8000, delay * 2); };
             ws.onerror = () => ws.close();
         }
-        function visible() { if (!document.hidden) {
-            connect();
-            later();
-        } }
+        function visible() { if (document.hidden) {
+            socket?.close(1000);
+            return;
+        } connect(); later(); checkSecurity().catch(() => { }); }
         connect();
         const timer = setInterval(() => { if (!document.hidden)
             later(); }, 25000);
         window.addEventListener('online', visible);
         document.addEventListener('visibilitychange', visible);
         return () => { current.current = false; stopped = true; clearTimeout(update); clearTimeout(retry); clearInterval(timer); socket?.close(); window.removeEventListener('online', visible); document.removeEventListener('visibilitychange', visible); };
-    }, [refresh]);
+    }, [refresh, checkSecurity]);
     const run = (0, react_1.useCallback)(async (fn) => { try {
         await fn();
         return true;
@@ -171,7 +292,8 @@ function Workspace({ initial }) {
         say((0, api_1.errorText)(e.message));
         return false;
     } }, [say]);
-    function view(next) { setTab(next); setOpen(false); setDialog(null); }
+    function view(next) { setTab(next); setOpen(false); setDialog(null); if (next === 'calls')
+        (0, api_1.api)('/calls/read', {}).then(refresh).catch(() => { }); }
     const [quoted, setQuoted] = (0, react_1.useState)(null);
     (0, react_1.useEffect)(() => {
         const waiting = data.rooms.filter(r => r.last_seq > r.delivered && r.kind !== 'saved');
@@ -183,7 +305,13 @@ function Workspace({ initial }) {
     }, [data]);
     (0, react_1.useEffect)(() => { if (open)
         window.dispatchEvent(new Event('sora-room-open')); }, [open, active]);
-    function openRoom(id, quote) { setQuoted(quote || null); setActive(id); setOpen(true); setDialog(null); setTab(t => t === 'updates' || t === 'channels' ? 'channels' : 'chats'); }
+    function openRoom(id, quote, skipLock = false) { if (!skipLock) {
+        const target = data.rooms.find(r => r.id === id);
+        if (target?.locked && !target.unlocked) {
+            setDialog({ kind: 'unlock-chat', id });
+            return;
+        }
+    } setQuoted(quote || null); setActive(id); setOpen(true); setDialog(null); setTab(t => t === 'updates' || t === 'channels' ? 'channels' : 'chats'); }
     const [noticeRoom, setNoticeRoom] = (0, react_1.useState)(() => new URLSearchParams(location.search).get('room'));
     (0, react_1.useEffect)(() => {
         const receive = (e) => { if (e.origin === location.origin && typeof e.data?.openRoom === 'string') {
@@ -227,15 +355,38 @@ function Workspace({ initial }) {
             history.replaceState(null, '', location.pathname + location.search); };
     }, [open]);
     const nav = [{ id: 'chats', l: 'Chats', i: lucide_react_1.MessagesSquare }, { id: 'calls', l: 'Calls', i: lucide_react_1.Phone }, { id: 'updates', l: 'Status', i: lucide_react_1.CircleDashed }, { id: 'channels', l: 'Channels', i: lucide_react_1.Radio }, { id: 'communities', l: 'Communities', i: lucide_react_1.UsersRound }];
+    const unreadTotal = data.rooms.filter(r => !r.muted).reduce((sum, r) => sum + r.unread, 0);
+    const missedCalls = data.callsUnread || 0;
     const mobile = [{ id: 'updates', l: 'Updates', i: lucide_react_1.CircleDashed }, { id: 'calls', l: 'Calls', i: lucide_react_1.Phone }, { id: 'communities', l: 'Communities', i: lucide_react_1.UsersRound }, { id: 'chats', l: 'Chats', i: lucide_react_1.MessagesSquare }, { id: 'you', l: 'You', i: lucide_react_1.Settings }];
-    return (0, jsx_runtime_1.jsxs)(common_1.Context.Provider, { value: { data, tab, active, revision, connected, dialog: setDialog, view, openRoom, refresh, run, say, startCall: calls.start }, children: [(0, jsx_runtime_1.jsxs)("div", { className: 'app' + (open && showThread ? ' thread-open' : ''), children: [(0, jsx_runtime_1.jsxs)("div", { className: "desktop-title", children: [(0, jsx_runtime_1.jsx)(common_1.Brand, {}), !connected && (0, jsx_runtime_1.jsxs)("span", { className: "connection", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.WifiOff, { size: 12 }), (0, lang_1.t)('Connecting…')] })] }), (0, jsx_runtime_1.jsxs)("div", { className: "desk-grid", children: [(0, jsx_runtime_1.jsxs)("nav", { className: "rail", "aria-label": (0, lang_1.t)('SoraChat'), children: [nav.map(n => (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: n.i, label: n.l, className: tab === n.id ? 'chosen' : '', action: () => view(n.id) }, n.id)), (0, jsx_runtime_1.jsx)("hr", {}), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Archive, label: "Archived", className: tab === 'archived' ? 'chosen' : '', action: () => view('archived') }), (0, jsx_runtime_1.jsxs)("div", { className: "rail-end", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Settings, label: "Settings", action: () => view('you') }), (0, jsx_runtime_1.jsx)("button", { className: "profile-dot", "aria-label": (0, lang_1.t)('You'), onClick: () => view('you'), children: (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: data.me, small: true }) })] })] }), (0, jsx_runtime_1.jsx)(sidebar_1.Sidebar, {}, tab), (0, jsx_runtime_1.jsx)("main", { className: 'content ' + (showThread ? 'has-thread' : 'landing'), children: showThread ? (0, jsx_runtime_1.jsx)(thread_1.Thread, { room: room, quoted: quoted, back: () => { if ((0, common_1.isMobile)() && history.state?.soraRoom)
+    return (0, jsx_runtime_1.jsxs)(common_1.Context.Provider, { value: { data, tab, active, revision, connected, dialog: setDialog, view, openRoom, refresh, run, say, startCall: calls.start }, children: [(0, jsx_runtime_1.jsxs)("div", { className: 'app' + (open && showThread ? ' thread-open' : ''), children: [(0, jsx_runtime_1.jsxs)("div", { className: "desktop-title", children: [(0, jsx_runtime_1.jsx)(common_1.Brand, {}), !connected && (0, jsx_runtime_1.jsxs)("span", { className: "connection", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.WifiOff, { size: 12 }), (0, lang_1.t)('Connecting…')] })] }), (0, jsx_runtime_1.jsxs)("div", { className: "desk-grid", children: [(0, jsx_runtime_1.jsxs)("nav", { className: "rail", "aria-label": (0, lang_1.t)('SoraChat'), children: [nav.map(n => (0, jsx_runtime_1.jsxs)("span", { className: "rail-item", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: n.i, label: n.l, className: tab === n.id ? 'chosen' : '', action: () => view(n.id) }), n.id === 'chats' && unreadTotal > 0 && (0, jsx_runtime_1.jsx)("em", { className: "rail-badge", children: unreadTotal }), n.id === 'calls' && missedCalls > 0 && (0, jsx_runtime_1.jsx)("em", { className: "rail-badge", children: missedCalls })] }, n.id)), (0, jsx_runtime_1.jsx)("hr", {}), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Archive, label: "Archived", className: tab === 'archived' ? 'chosen' : '', action: () => view('archived') }), (0, jsx_runtime_1.jsxs)("div", { className: "rail-end", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Settings, label: "Settings", action: () => view('you') }), (0, jsx_runtime_1.jsx)("button", { className: "profile-dot", "aria-label": (0, lang_1.t)('You'), onClick: () => view('you'), children: (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: data.me, small: true }) })] })] }), (0, jsx_runtime_1.jsx)(sidebar_1.Sidebar, {}, tab), (0, jsx_runtime_1.jsx)("main", { className: 'content ' + (showThread ? 'has-thread' : 'landing'), children: showThread ? (0, jsx_runtime_1.jsx)(thread_1.Thread, { room: room, quoted: quoted, back: () => { if ((0, common_1.isMobile)() && history.state?.soraRoom)
                                         history.back();
                                     else
-                                        setOpen(false); } }, room.id) : (0, jsx_runtime_1.jsx)(common_1.Empty, { icon: tab === 'calls' ? lucide_react_1.Phone : tab === 'communities' ? lucide_react_1.UsersRound : tab === 'channels' ? lucide_react_1.Radio : tab === 'updates' ? lucide_react_1.CircleDashed : lucide_react_1.MessageCircle, title: tab === 'calls' ? 'Voice and video calls' : tab === 'communities' ? 'Communities' : tab === 'updates' ? 'Status' : tab === 'channels' ? 'Discover channels' : 'SoraChat', description: tab === 'communities' ? 'Bring related groups together in one place.' : tab === 'updates' ? 'Status updates disappear after 24 hours.' : tab === 'chats' ? 'Choose a chat or start a new conversation.' : undefined, children: tab === 'calls' && (0, jsx_runtime_1.jsx)("button", { className: "primary", onClick: () => setDialog({ kind: 'directory', mode: 'call' }), children: (0, lang_1.t)('New call') }) }) })] }), (0, jsx_runtime_1.jsx)("nav", { className: "mobile-tabs", "aria-label": (0, lang_1.t)('SoraChat'), children: mobile.map(n => (0, jsx_runtime_1.jsxs)("button", { type: "button", className: (tab === n.id || n.id === 'updates' && tab === 'channels' || n.id === 'chats' && tab === 'archived' ? 'active' : ''), onClick: () => view(n.id), children: [n.id === 'you' ? (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: data.me, small: true }) : (0, jsx_runtime_1.jsx)(n.i, { size: 22, strokeWidth: 1.8 }), (0, jsx_runtime_1.jsx)("span", { children: (0, lang_1.t)(n.l) })] }, n.id)) })] }), dialog && (0, jsx_runtime_1.jsx)(dialogs_1.Dialogs, { value: dialog }, [dialog.kind, dialog.id, dialog.mode, dialog.message?.id].join('/')), calls.overlay, toast && (0, jsx_runtime_1.jsxs)("div", { className: "toast", role: "status", children: [toast, (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.X, label: "Close", action: () => setToast('') })] })] });
+                                        setOpen(false); } }, room.id) : (0, jsx_runtime_1.jsx)(common_1.Empty, { icon: tab === 'calls' ? lucide_react_1.Phone : tab === 'communities' ? lucide_react_1.UsersRound : tab === 'channels' ? lucide_react_1.Radio : tab === 'updates' ? lucide_react_1.CircleDashed : lucide_react_1.MessageCircle, title: tab === 'calls' ? 'Voice and video calls' : tab === 'communities' ? 'Communities' : tab === 'updates' ? 'Status' : tab === 'channels' ? 'Discover channels' : 'SoraChat', description: tab === 'communities' ? 'Bring related groups together in one place.' : tab === 'updates' ? 'Status updates disappear after 24 hours.' : tab === 'chats' ? 'Choose a chat or start a new conversation.' : undefined, children: tab === 'calls' && (0, jsx_runtime_1.jsx)("button", { className: "primary", onClick: () => setDialog({ kind: 'directory', mode: 'call' }), children: (0, lang_1.t)('New call') }) }) })] }), (0, jsx_runtime_1.jsxs)("nav", { className: "mobile-tabs", "aria-label": (0, lang_1.t)('SoraChat'), style: { '--active-slot': mobile.findIndex(n => n.id === tab || n.id === 'updates' && tab === 'channels' || n.id === 'chats' && tab === 'archived') }, children: [(0, jsx_runtime_1.jsx)("span", { className: "mobile-glass-indicator", "aria-hidden": "true" }), mobile.map(n => (0, jsx_runtime_1.jsxs)("button", { type: "button", className: (tab === n.id || n.id === 'updates' && tab === 'channels' || n.id === 'chats' && tab === 'archived' ? 'active' : ''), onClick: () => view(n.id), children: [n.id === 'you' ? (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: data.me, small: true }) : (0, jsx_runtime_1.jsx)(n.i, { size: 22, strokeWidth: 1.8 }), (0, jsx_runtime_1.jsx)("span", { children: (0, lang_1.t)(n.l) }), n.id === 'chats' && unreadTotal > 0 && (0, jsx_runtime_1.jsx)("em", { className: "tab-badge", children: unreadTotal > 99 ? '99+' : unreadTotal }), n.id === 'calls' && missedCalls > 0 && (0, jsx_runtime_1.jsx)("em", { className: "tab-badge", children: missedCalls > 99 ? '99+' : missedCalls })] }, n.id))] })] }), dialog && (0, jsx_runtime_1.jsx)(dialogs_1.Dialogs, { value: dialog }, [dialog.kind, dialog.id, dialog.mode, dialog.message?.id].join('/')), calls.overlay, banner && (0, jsx_runtime_1.jsxs)("aside", { className: 'sora-notice ' + banner.kind, role: "status", "aria-live": "polite", children: [(0, jsx_runtime_1.jsxs)("button", { type: "button", className: "sora-notice-main", "aria-label": (0, lang_1.t)(banner.room ? 'Open' : 'Security alerts'), onClick: () => { if (banner.room)
+                            openRoom(banner.room);
+                        else
+                            setDialog({ kind: 'security' }); setBanner(null); }, children: [banner.sender && data.people.find(p => p.id === banner.sender) ? (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: data.people.find(p => p.id === banner.sender) }) : (0, jsx_runtime_1.jsx)("span", { className: "sora-notice-symbol", children: banner.kind === 'security' ? (0, jsx_runtime_1.jsx)(lucide_react_1.KeyRound, { size: 20 }) : banner.kind === 'member' ? (0, jsx_runtime_1.jsx)(lucide_react_1.UsersRound, { size: 20 }) : (0, jsx_runtime_1.jsx)(lucide_react_1.MessageCircle, { size: 20 }) }), (0, jsx_runtime_1.jsxs)("span", { className: "sora-notice-copy", children: [(0, jsx_runtime_1.jsxs)("span", { className: "sora-notice-title", children: [(0, jsx_runtime_1.jsx)("strong", { children: banner.title }), (banner.count || 0) > 1 && (0, jsx_runtime_1.jsx)("em", { children: banner.count })] }), banner.context && (0, jsx_runtime_1.jsx)("small", { children: banner.context }), (0, jsx_runtime_1.jsx)("span", { className: "sora-notice-preview", dir: "auto", children: banner.body })] })] }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: "sora-notice-close", "aria-label": (0, lang_1.t)('Close'), onClick: () => setBanner(null), children: (0, jsx_runtime_1.jsx)(lucide_react_1.X, { size: 17 }) })] }, banner.id), toast && (0, jsx_runtime_1.jsxs)("div", { className: "toast", role: "status", children: [toast, (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.X, label: "Close", action: () => setToast('') })] })] });
 }
 (0, client_1.createRoot)(document.getElementById('root')).render((0, jsx_runtime_1.jsx)(App, {}));
 if ('serviceWorker' in navigator && window.isSecureContext)
-    window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => { }));
+    window.addEventListener('load', async () => {
+        const hadController = !!navigator.serviceWorker.controller;
+        let reloading = false;
+        if (hadController) {
+            navigator.serviceWorker.addEventListener('controllerchange', () => {
+                if (reloading)
+                    return;
+                reloading = true;
+                location.reload();
+            }, { once: true });
+        }
+        try {
+            const registration = await navigator.serviceWorker.register('/sw.js', {
+                updateViaCache: 'none'
+            });
+            await registration.update();
+        }
+        catch { }
+    });
 
 },
 1:function(module,exports,__require){
@@ -75677,6 +75828,9 @@ Password|رمز عبور|كلمة المرور
 Show password|نمایش رمز عبور|إظهار كلمة المرور
 Hide password|پنهان کردن رمز|إخفاء كلمة المرور
 Loading|در حال بارگذاری|جارٍ التحميل
+Sending…|در حال ارسال…|جارٍ الإرسال…
+Sent|ارسال شد|تم الإرسال
+Retry|ارسال دوباره|إعادة المحاولة
 Search|جست‌وجو|بحث
 Search or start a new chat|جست‌وجو یا شروع گفتگوی جدید|ابحث أو ابدأ دردشة جديدة
 Search messages|جست‌وجوی پیام‌ها|البحث في الرسائل
@@ -75725,6 +75879,7 @@ Choose a chat or start a new conversation.|یک گفتگو را انتخاب ک�
 No messages yet|هنوز پیامی نیست|لا توجد رسائل بعد
 Send the first message.|اولین پیام را بفرستید.|أرسل الرسالة الأولى.
 Type a message|پیامی بنویسید|اكتب رسالة
+Jump to latest message|رفتن به آخرین پیام|الانتقال إلى أحدث رسالة
 Send|ارسال|إرسال
 Attach|پیوست|إرفاق
 Emoji|ایموجی|رمز تعبيري
@@ -75732,10 +75887,35 @@ Camera|دوربین|الكاميرا
 Photo or video|عکس یا ویدیو|صورة أو فيديو
 Document|سند|مستند
 Photo|عکس|صورة
+Open photo|باز کردن عکس|فتح الصورة
+Photo viewer|نمایشگر عکس|عارض الصور
+Zoom in|بزرگ‌نمایی|تكبير
+Zoom out|کوچک‌نمایی|تصغير
+Reset zoom|اندازه اصلی|إعادة التكبير
+Download|دانلود|تنزيل
+Previous photo|عکس قبلی|الصورة السابقة
+Next photo|عکس بعدی|الصورة التالية
+Loading photo|در حال بارگذاری عکس|جارٍ تحميل الصورة
+Could not load photo|بارگذاری عکس ناموفق بود|تعذر تحميل الصورة
+Double tap or pinch to zoom|برای بزرگ‌نمایی دوبار لمس کنید یا دو انگشت را باز کنید|انقر مرتين أو باعد بين إصبعيك للتكبير
+Swipe to see more photos|برای دیدن عکس‌های بیشتر ورق بزنید|اسحب لرؤية المزيد من الصور
 Video|ویدیو|فيديو
 Voice message|پیام صوتی|رسالة صوتية
 Record voice|ضبط صدا|تسجيل صوتي
 Finish recording|پایان ضبط و ارسال|إنهاء التسجيل والإرسال
+Hold to record, slide up to lock|نگه دارید و برای قفل به بالا بکشید|اضغط باستمرار واسحب للأعلى للقفل
+Slide to cancel|برای لغو به چپ بکشید|اسحب إلى اليسار للإلغاء
+Delete recording|حذف ضبط|حذف التسجيل
+Pause recording|مکث ضبط|إيقاف التسجيل مؤقتًا
+Resume recording|ادامه ضبط|متابعة التسجيل
+Microphone access…|در انتظار دسترسی به میکروفون…|بانتظار إذن الميكروفون…
+Recording failed|ضبط صدا ناموفق بود|فشل التسجيل
+Hold to record longer|برای ضبط، دکمه را بیشتر نگه دارید|اضغط باستمرار مدة أطول للتسجيل
+Play voice message|پخش پیام صوتی|تشغيل الرسالة الصوتية
+Pause voice message|توقف پخش پیام صوتی|إيقاف الرسالة الصوتية مؤقتًا
+Seek voice message|جابجایی در پیام صوتی|التنقل في الرسالة الصوتية
+Playback speed|سرعت پخش|سرعة التشغيل
+Audio unavailable|پخش صدا در دسترس نیست|الصوت غير متاح
 Recording|در حال ضبط|جارٍ التسجيل
 Reply|پاسخ|رد
 Forward|بازارسال|إعادة توجيه
@@ -75755,6 +75935,26 @@ React|واکنش|تفاعل
 Today|امروز|اليوم
 Yesterday|دیروز|أمس
 Online|آنلاین|متصل الآن
+Last seen unavailable|آخرین بازدید نامشخص|آخر ظهور غير متاح
+Last seen recently|آخرین بازدید به‌تازگی|آخر ظهور منذ قليل
+Last seen|آخرین بازدید|آخر ظهور
+minutes ago|دقیقه پیش|دقيقة مضت
+Last seen today at|آخرین بازدید امروز ساعت|آخر ظهور اليوم الساعة
+Last seen yesterday at|آخرین بازدید دیروز ساعت|آخر ظهور أمس الساعة
+Last seen on|آخرین بازدید در|آخر ظهور في
+at|ساعت|الساعة
+joined the group|به گروه پیوست|انضم إلى المجموعة
+joined|به|إلى
+the group|گروه|المجموعة
+Member|عضو|عضو
+New group member|عضو جدید گروه|عضو جديد في المجموعة
+New message|پیام جدید|رسالة جديدة
+New sign-in to your account|ورود جدید به حساب شما|تسجيل دخول جديد إلى حسابك
+Security alerts|هشدارهای امنیتی|تنبيهات الأمان
+New device signed in|ورود از دستگاه جدید|تسجيل دخول من جهاز جديد
+Unknown device|دستگاه نامشخص|جهاز غير معروف
+Browser|مرورگر|المتصفح
+No security alerts|هشدار امنیتی وجود ندارد|لا توجد تنبيهات أمنية
 Typing…|در حال نوشتن…|يكتب الآن…
 Connecting…|در حال اتصال…|جارٍ الاتصال…
 Contact info|اطلاعات مخاطب|معلومات جهة الاتصال
@@ -75869,6 +76069,35 @@ Participants|شرکت‌کنندگان|المشاركون
 No one has read this yet.|هنوز کسی این پیام را نخوانده است.|لم يقرأ أحد هذه الرسالة بعد.
 Signed out|از حساب خارج شدید|تم تسجيل الخروج
 Unknown error|عملیات انجام نشد|تعذر إكمال العملية
+Chat preview|پیش‌نمایش گفتگو|معاينة الدردشة
+Open chat|باز کردن گفتگو|فتح الدردشة
+Adjust profile photo|تنظیم تصویر پروفایل|ضبط صورة الملف الشخصي
+Profile photo|تصویر پروفایل|صورة الملف الشخصي
+Zoom|بزرگ‌نمایی|تكبير
+Reset|بازنشانی|إعادة ضبط
+Rotate|چرخاندن|تدوير
+Recent searches|جستجوهای اخیر|عمليات البحث الأخيرة
+Clear all|پاک کردن همه|مسح الكل
+Messages and files|پیام‌ها و فایل‌ها|الرسائل والملفات
+People and chats|مخاطبان و گفتگوها|الأشخاص والدردشات
+All results|همه نتایج|جميع النتائج
+Reply to status|پاسخ به وضعیت|الرد على الحالة
+GIFs|گیف‌ها|صور GIF
+Photos|عکس‌ها|الصور
+Videos|ویدئوها|مقاطع الفيديو
+Documents|اسناد|المستندات
+Sticker|استیکر|ملصق
+Locked chat|گفتگوی قفل‌شده|دردشة مقفلة
+Lock chat|قفل گفتگو|قفل الدردشة
+Unlock chat|بازکردن قفل گفتگو|فتح قفل الدردشة
+Unlock permanently|برداشتن قفل گفتگو|إزالة قفل الدردشة
+Clear chat|پاک‌کردن گفتگو|مسح الدردشة
+Delete chat|حذف گفتگو|حذف الدردشة
+Block contact|مسدودکردن مخاطب|حظر جهة الاتصال
+Unblock|رفع مسدودی|إلغاء الحظر
+Enter your account password to protect this conversation.|برای حفاظت از گفتگو، رمز عبور حساب خود را وارد کنید.|أدخل كلمة مرور حسابك لحماية هذه الدردشة.
+This action only affects your account.|این عملیات فقط بر حساب شما اثر می‌گذارد.|يؤثر هذا الإجراء على حسابك فقط.
+Confirm|تأیید|تأكيد
 `;
 exports.words = Object.fromEntries(rows.trim().split('\n').map(row => { const [key, fa, ar] = row.split('|'); return [key, [fa, ar]]; }));
 
@@ -75970,7 +76199,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.isMobile = exports.useApp = exports.Context = void 0;
+exports.isMobile = exports.mobileLayoutQuery = exports.useApp = exports.Context = void 0;
 exports.IconButton = IconButton;
 exports.Brand = Brand;
 exports.Avatar = Avatar;
@@ -76044,11 +76273,56 @@ function Modal({ title, onClose, children, wide = false }) {
 function Appearance() { return (0, jsx_runtime_1.jsxs)("div", { className: "pref-grid", children: [(0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Language'), (0, jsx_runtime_1.jsxs)("select", { value: lang_1.language, onChange: e => (0, lang_1.changeLanguage)(e.target.value), children: [(0, jsx_runtime_1.jsx)("option", { value: "system", children: (0, lang_1.t)('System default') }), (0, jsx_runtime_1.jsx)("option", { value: "fa", children: "\u0641\u0627\u0631\u0633\u06CC" }), (0, jsx_runtime_1.jsx)("option", { value: "ar", children: "\u0627\u0644\u0639\u0631\u0628\u064A\u0629" }), (0, jsx_runtime_1.jsx)("option", { value: "en", children: "English" })] })] }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Chat theme'), (0, jsx_runtime_1.jsxs)("select", { value: lang_1.theme, onChange: e => (0, lang_1.changeTheme)(e.target.value), children: [(0, jsx_runtime_1.jsx)("option", { value: "system", children: (0, lang_1.t)('System default') }), (0, jsx_runtime_1.jsx)("option", { value: "light", children: (0, lang_1.t)('Light') }), (0, jsx_runtime_1.jsx)("option", { value: "dark", children: (0, lang_1.t)('Dark') })] })] })] }); }
 function Loading() { return (0, jsx_runtime_1.jsxs)("div", { className: "loading", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.LoaderCircle, { className: "spin", size: 27 }), (0, jsx_runtime_1.jsx)("span", { children: (0, lang_1.t)('Loading') })] }); }
 function DialogClose() { const { dialog } = (0, exports.useApp)(); return (0, jsx_runtime_1.jsx)(IconButton, { icon: lucide_react_1.X, label: "Close", action: () => dialog(null) }); }
-const isMobile = () => window.matchMedia('(max-width: 760px)').matches;
+// A phone in landscape can be wider than 760 CSS pixels. Keep the gesture,
+// history and read-receipt decisions aligned with the actual CSS mobile layout.
+exports.mobileLayoutQuery = '(max-width: 760px), (orientation: landscape) and (max-height: 600px) and (pointer: coarse)';
+const isMobile = () => window.matchMedia(exports.mobileLayoutQuery).matches;
 exports.isMobile = isMobile;
 
 },
 21:function(module,exports,__require){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.presenceText = presenceText;
+exports.shortDevice = shortDevice;
+exports.memberJoinText = memberJoinText;
+const lang_1 = __require(17);
+/** Timestamp is kept server-side. "Recently" is used for the short offline transition. */
+function presenceText(person, now = Date.now()) {
+    if (!person)
+        return '';
+    if (person.online)
+        return (0, lang_1.t)('Online');
+    if (!person.last_seen)
+        return (0, lang_1.t)('Last seen unavailable');
+    const age = Math.max(0, now - person.last_seen);
+    if (age < 90_000)
+        return (0, lang_1.t)('Last seen recently');
+    if (age < 3_600_000)
+        return (0, lang_1.t)('Last seen') + ' ' + (0, lang_1.count)(Math.floor(age / 60_000)) + ' ' + (0, lang_1.t)('minutes ago');
+    if ((0, lang_1.day)(person.last_seen) === (0, lang_1.t)('Today'))
+        return (0, lang_1.t)('Last seen today at') + ' ' + (0, lang_1.clock)(person.last_seen);
+    if ((0, lang_1.day)(person.last_seen) === (0, lang_1.t)('Yesterday'))
+        return (0, lang_1.t)('Last seen yesterday at') + ' ' + (0, lang_1.clock)(person.last_seen);
+    return (0, lang_1.t)('Last seen on') + ' ' + (0, lang_1.day)(person.last_seen) + ' ' + (0, lang_1.t)('at') + ' ' + (0, lang_1.clock)(person.last_seen);
+}
+function shortDevice(agent) {
+    const platform = /iPhone/i.test(agent) ? 'iPhone' : /iPad/i.test(agent) ? 'iPad' : /Android/i.test(agent) ? 'Android' : /Windows/i.test(agent) ? 'Windows' : /Macintosh|Mac OS X/.test(agent) ? 'macOS' : /Linux/i.test(agent) ? 'Linux' : (0, lang_1.t)('Unknown device');
+    const browser = /Edg\//.test(agent) ? 'Edge' : /CriOS\//.test(agent) ? 'Chrome' : /FxiOS\//.test(agent) ? 'Firefox' : /Chrome\//.test(agent) ? 'Chrome' : /Firefox\//.test(agent) ? 'Firefox' : /Safari\//.test(agent) ? 'Safari' : (0, lang_1.t)('Browser');
+    return platform + ' · ' + browser;
+}
+/** Membership events use native sentence structure for each supported language. */
+function memberJoinText(name, room) {
+    const locale = (0, lang_1.lang)();
+    if (locale === 'fa')
+        return `${name} به ${room} پیوست`;
+    if (locale === 'ar')
+        return `انضم ${name} إلى ${room}`;
+    return `${name} joined ${room}`;
+}
+
+},
+22:function(module,exports,__require){
 "use strict";
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
@@ -76089,7 +76363,7 @@ const jsx_runtime_1 = __require(1);
 const react_1 = __importStar(__require(4));
 const lucide_react_1 = __require(16);
 const api_1 = __require(19);
-const rtc_1 = __require(22);
+const rtc_1 = __require(23);
 const common_1 = __require(20);
 const lang_1 = __require(17);
 function Player({ stream, muted, video }) {
@@ -76194,7 +76468,7 @@ function useCalls(data, say, refresh) {
 }
 
 },
-22:function(module,exports,__require){
+23:function(module,exports,__require){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RoomMedia = void 0;
@@ -76314,7 +76588,7 @@ class RoomMedia {
 exports.RoomMedia = RoomMedia;
 
 },
-23:function(module,exports,__require){
+24:function(module,exports,__require){
 "use strict";
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
@@ -76353,25 +76627,13 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.SearchBox = SearchBox;
 exports.Sidebar = Sidebar;
 const jsx_runtime_1 = __require(1);
+const ChatRow_1 = __require(25);
+const GlobalSearch_1 = __require(26);
 const react_1 = __importStar(__require(4));
 const lucide_react_1 = __require(16);
 const api_1 = __require(19);
 const lang_1 = __require(17);
 const common_1 = __require(20);
-function ChatRow({ r }) {
-    const { data, active, openRoom, dialog } = (0, common_1.useApp)();
-    const timer = (0, react_1.useRef)(undefined), held = (0, react_1.useRef)(false), start = (0, react_1.useRef)([0, 0]);
-    const cancel = () => clearTimeout(timer.current);
-    (0, react_1.useEffect)(() => cancel, []);
-    function options() { held.current = true; dialog({ kind: 'room-menu', id: r.id }); }
-    const last = r.last_deleted ? (0, lang_1.t)('This message was deleted') : r.last_body || (r.last_mime ? (0, lang_1.t)(r.last_mime.startsWith('image/') ? 'Photo' : r.last_mime.startsWith('audio/') ? 'Voice message' : r.last_mime.startsWith('video/') ? 'Video' : 'Document') : '');
-    return (0, jsx_runtime_1.jsxs)("div", { className: 'chat-line ' + (active === r.id ? 'selected' : ''), onContextMenu: e => { e.preventDefault(); cancel(); options(); }, onPointerDown: e => { held.current = false; if (e.pointerType === 'touch') {
-            start.current = [e.clientX, e.clientY];
-            timer.current = setTimeout(options, 500);
-        } }, onPointerMove: e => { if (Math.hypot(e.clientX - start.current[0], e.clientY - start.current[1]) > 9)
-            cancel(); }, onPointerUp: cancel, onPointerCancel: cancel, children: [(0, jsx_runtime_1.jsxs)("button", { className: "chat-row", onClick: () => { if (!held.current)
-                    openRoom(r.id); held.current = false; }, children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r }), (0, jsx_runtime_1.jsxs)("span", { className: "chat-copy", children: [(0, jsx_runtime_1.jsxs)("span", { className: "chat-top", children: [(0, jsx_runtime_1.jsx)("b", { dir: "auto", children: (0, common_1.roomName)(data, r) }), (0, jsx_runtime_1.jsx)("time", { children: r.last_at ? (0, common_1.roomTime)(r.last_at) : '' })] }), (0, jsx_runtime_1.jsxs)("span", { className: "chat-bottom", children: [(0, jsx_runtime_1.jsxs)("span", { className: "preview", children: [r.last_sender === data.me.id && (r.receipt === 'sent' ? (0, jsx_runtime_1.jsx)(lucide_react_1.Check, { size: 15 }) : (0, jsx_runtime_1.jsx)(lucide_react_1.CheckCheck, { className: r.receipt === 'read' ? 'read' : '', size: 16 })), (0, jsx_runtime_1.jsx)("span", { dir: "auto", children: last || (r.kind === 'saved' ? (0, lang_1.t)('Message yourself') : (0, lang_1.t)('No messages yet')) })] }), (0, jsx_runtime_1.jsxs)("span", { className: "row-bits", children: [!!r.muted && (0, jsx_runtime_1.jsx)(lucide_react_1.VolumeX, { size: 13 }), " ", !!r.pinned && (0, jsx_runtime_1.jsx)(lucide_react_1.Pin, { size: 13, fill: "currentColor" }), r.unread > 0 && (0, jsx_runtime_1.jsx)("em", { children: (0, lang_1.count)(r.unread) })] })] })] })] }), (0, jsx_runtime_1.jsx)("button", { className: "row-more", "aria-label": (0, lang_1.t)('Options') + ' · ' + (0, common_1.roomName)(data, r), onClick: () => dialog({ kind: 'room-menu', id: r.id }), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Ellipsis, { size: 15 }) })] });
-}
 function SearchBox({ value, change, label = 'Search' }) {
     return (0, jsx_runtime_1.jsxs)("label", { className: "searchbox", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Search, { size: 16 }), (0, jsx_runtime_1.jsx)("input", { "aria-label": (0, lang_1.t)(label), placeholder: (0, lang_1.t)(label), value: value, onChange: e => change(e.target.value) }), value && (0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('Close'), onClick: () => change(''), children: (0, jsx_runtime_1.jsx)(lucide_react_1.X, { size: 15 }) })] });
 }
@@ -76395,11 +76657,308 @@ function Sidebar() {
     const channelSection = (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("div", { className: "section-title", children: [(0, jsx_runtime_1.jsx)("h3", { children: (0, lang_1.t)('Channels') }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Plus, label: "New channel", action: () => dialog({ kind: 'channel' }) })] }), channels.filter(c => followers.has(c.id)).map(c => (0, jsx_runtime_1.jsxs)("button", { className: "person-row", onClick: () => openRoom(c.id), children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { name: c.title, kind: "channel" }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: c.title }), (0, jsx_runtime_1.jsxs)("small", { children: [(0, lang_1.count)(c.followers), " ", (0, lang_1.t)('Followers')] })] })] }, c.id)), channels.some(c => !followers.has(c.id)) && (0, jsx_runtime_1.jsx)("h4", { className: "section-label", children: (0, lang_1.t)('Discover channels') }), channels.filter(c => !followers.has(c.id)).map(c => (0, jsx_runtime_1.jsxs)("div", { className: "person-row", children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { name: c.title, kind: "channel" }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: c.title }), (0, jsx_runtime_1.jsxs)("small", { children: [(0, lang_1.count)(c.followers), " ", (0, lang_1.t)('Followers')] })] }), (0, jsx_runtime_1.jsx)("button", { className: "follow", onClick: () => run(async () => { await (0, api_1.api)('/rooms/' + c.id + '/follow', { follow: true }); await refresh(); }), children: (0, lang_1.t)('Follow') })] }, c.id)), !channels.length && (0, jsx_runtime_1.jsx)("button", { className: "text-button", onClick: () => dialog({ kind: 'channel' }), children: (0, lang_1.t)('New channel') })] });
     const camera = () => dialog({ kind: 'directory', mode: 'camera' });
     const settingRow = (name, Icon, kind) => (0, jsx_runtime_1.jsx)(common_1.Row, { icon: Icon, label: (0, lang_1.t)(name), onClick: () => dialog({ kind }) }, kind);
-    return (0, jsx_runtime_1.jsxs)("aside", { className: "sidebar", children: [(0, jsx_runtime_1.jsxs)("header", { className: "side-head", children: [(0, jsx_runtime_1.jsxs)("div", { className: "mobile-tools", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: tab === 'archived' ? lucide_react_1.ChevronLeft : lucide_react_1.Ellipsis, label: tab === 'archived' ? 'Back' : 'More', className: "round", action: () => tab === 'archived' ? view('chats') : setMenu(!menu) }), (0, jsx_runtime_1.jsx)("span", {}), tab === 'chats' && (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Camera, label: "Camera", className: "round", action: camera }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: tab === 'you' ? lucide_react_1.Settings : lucide_react_1.Plus, label: tab === 'you' ? 'Settings' : tab === 'calls' ? 'New call' : tab === 'chats' ? 'New chat' : 'Add', className: tab === 'you' ? 'round' : 'green', action: add })] }), (0, jsx_runtime_1.jsxs)("div", { className: "title-line", children: [(0, jsx_runtime_1.jsx)("h1", { children: (0, lang_1.t)(title) }), (0, jsx_runtime_1.jsxs)("div", { className: "desk-tools", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Ellipsis, label: "More", className: "dots", action: () => setMenu(!menu) }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: tab === 'you' ? lucide_react_1.Settings : lucide_react_1.Plus, label: tab === 'calls' ? 'New call' : tab === 'chats' ? 'New chat' : 'Add', className: "green", action: add })] })] }), (chat || tab === 'calls' || tab === 'channels') && (0, jsx_runtime_1.jsx)("div", { className: chat && !searchMobile ? 'desk-search' : '', children: (0, jsx_runtime_1.jsx)(SearchBox, { value: query, change: setQuery, label: chat ? 'Search or start a new chat' : 'Search' }) }), menu && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("button", { className: "menu-catcher", onClick: () => setMenu(false), "aria-label": (0, lang_1.t)('Close') }), (0, jsx_runtime_1.jsxs)("div", { className: "menu side-menu", children: [chat && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Search, label: (0, lang_1.t)('Search'), onClick: () => { setSearchMobile(true); setMenu(false); } }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.CheckCheck, label: (0, lang_1.t)('Read all'), onClick: () => { setMenu(false); run(async () => { await (0, api_1.api)('/read-all', {}); await refresh(); }); } }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.UsersRound, label: (0, lang_1.t)('New group'), onClick: () => { setMenu(false); dialog({ kind: 'group' }); } })] }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Settings, label: (0, lang_1.t)('Settings'), onClick: () => { setMenu(false); dialog({ kind: 'settings' }); } })] })] }), chat && (0, jsx_runtime_1.jsxs)("div", { className: "filters", "aria-label": (0, lang_1.t)('Chats'), children: [['All', 'Unread', 'Favorites', 'Groups', ...data.lists.map(l => l.id)].map(k => (0, jsx_runtime_1.jsx)("button", { className: filter === k ? 'selected' : '', "aria-pressed": filter === k, onClick: () => setFilter(k), children: data.lists.find(l => l.id === k)?.title || (0, lang_1.t)(k) }, k)), (0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('New list'), onClick: () => dialog({ kind: 'list' }), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Plus, { size: 16 }) })] })] }), (0, jsx_runtime_1.jsxs)("div", { className: "side-scroll", children: [chat && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [tab === 'chats' && (0, jsx_runtime_1.jsxs)("button", { className: "archive-row", onClick: () => view('archived'), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Archive, { size: 20 }), (0, lang_1.t)('Archived'), (0, jsx_runtime_1.jsx)("span", { children: data.rooms.filter(r => r.archived).length || '' })] }), rows.map(r => (0, jsx_runtime_1.jsx)(ChatRow, { r: r }, r.id)), !rows.length && (0, jsx_runtime_1.jsx)(common_1.Empty, { icon: lucide_react_1.Archive, title: query ? 'No results' : 'No chats here yet' })] }), tab === 'calls' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("div", { className: "call-shortcuts", children: [(0, jsx_runtime_1.jsxs)("button", { onClick: add, children: [(0, jsx_runtime_1.jsx)("span", { children: (0, jsx_runtime_1.jsx)(lucide_react_1.Phone, {}) }), (0, lang_1.t)('New call')] }), data.rooms.filter(r => r.favorite && r.kind !== 'channel' && r.kind !== 'saved').slice(0, 4).map(r => (0, jsx_runtime_1.jsxs)("button", { onClick: () => startCall(r.id, false), children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r, small: true }), (0, common_1.roomName)(data, r)] }, r.id))] }), (0, jsx_runtime_1.jsx)("h3", { className: "section-label", children: (0, lang_1.t)('Recent') }), data.calls.filter(c => { const r = data.rooms.find(r => r.id === c.conversationId); return r && (0, common_1.roomName)(data, r).toLowerCase().includes(query.toLowerCase()); }).map(c => { const r = data.rooms.find(x => x.id === c.conversationId); const missed = !c.answered && c.creatorId !== data.me.id; return (0, jsx_runtime_1.jsxs)("div", { className: "person-row", children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { className: missed ? 'danger' : '', children: (0, common_1.roomName)(data, r) }), (0, jsx_runtime_1.jsxs)("small", { children: [c.creatorId === data.me.id ? (0, jsx_runtime_1.jsx)(lucide_react_1.ArrowUpRight, { size: 13 }) : (0, jsx_runtime_1.jsx)(lucide_react_1.ArrowDownLeft, { size: 13 }), " ", (0, lang_1.t)(missed ? 'Missed' : c.creatorId === data.me.id ? 'Outgoing' : 'Incoming'), " \u00B7 ", (0, lang_1.day)(c.startedAt), " ", (0, lang_1.clock)(c.startedAt)] })] }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: c.video ? lucide_react_1.Video : lucide_react_1.Phone, label: c.video ? 'Video call' : 'Voice call', action: () => startCall(r.id, c.video) })] }, c.id); }), !data.calls.length && (0, jsx_runtime_1.jsx)(common_1.Empty, { icon: lucide_react_1.Phone, title: "No recent calls" })] }), tab === 'updates' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("h3", { className: "section-title", children: (0, lang_1.t)('Status') }), (0, jsx_runtime_1.jsxs)("button", { className: "person-row", onClick: () => dialog({ kind: 'status-new' }), children: [(0, jsx_runtime_1.jsxs)("span", { className: "avatar-plus", children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { p: data.me }), (0, jsx_runtime_1.jsx)("i", { children: "+" })] }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: (0, lang_1.t)('Add status') }), (0, jsx_runtime_1.jsx)("small", { children: (0, lang_1.t)('Status updates disappear after 24 hours.') })] })] }), data.statuses.length > 0 && (0, jsx_runtime_1.jsx)("h4", { className: "section-label", children: (0, lang_1.t)('Recent updates') }), data.statuses.map(s => { const p = data.people.find(x => x.id === s.author); return (0, jsx_runtime_1.jsxs)("button", { className: "person-row", onClick: () => dialog({ kind: 'story', id: s.id }), children: [(0, jsx_runtime_1.jsx)("span", { className: 'story-ring ' + (s.seen ? 'seen' : ''), children: (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: p }) }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: s.author === data.me.id ? (0, lang_1.t)('My status') : p?.name }), (0, jsx_runtime_1.jsx)("small", { children: (0, lang_1.clock)(s.created) })] })] }, s.id); }), (0, jsx_runtime_1.jsx)("div", { className: "mobile-channels", children: channelSection })] }), tab === 'channels' && channelSection, tab === 'communities' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("div", { className: "community-intro", children: [(0, jsx_runtime_1.jsxs)("div", { className: "community-art", "aria-hidden": "true", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.UsersRound, { size: 37 }), (0, jsx_runtime_1.jsx)(lucide_react_1.MessageCircle, { size: 23 })] }), (0, jsx_runtime_1.jsx)("h3", { children: (0, lang_1.t)('Create a community') }), (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('Bring related groups together in one place.') }), (0, jsx_runtime_1.jsxs)("button", { className: "primary", onClick: add, children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Plus, { size: 17 }), (0, lang_1.t)('New community')] })] }), data.communities.map(c => (0, jsx_runtime_1.jsxs)("section", { className: "community-card", children: [(0, jsx_runtime_1.jsx)("h3", { children: c.title }), c.about && (0, jsx_runtime_1.jsx)("p", { children: c.about }), c.rooms.map(id => { const r = data.rooms.find(r => r.id === id); return r && (0, jsx_runtime_1.jsx)(ChatRow, { r: r }, id); })] }, c.id))] }), tab === 'you' && (0, jsx_runtime_1.jsxs)("div", { className: "profile", children: [(0, jsx_runtime_1.jsxs)("div", { className: "profile-header", children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { p: data.me }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("h2", { children: data.me.name }), (0, jsx_runtime_1.jsxs)("small", { dir: "ltr", children: ["@", data.me.username] })] })] }), data.me.about && (0, jsx_runtime_1.jsx)("p", { className: "about", children: data.me.about }), (0, jsx_runtime_1.jsx)("button", { className: "soft-btn", onClick: () => dialog({ kind: 'profile' }), children: (0, lang_1.t)('Edit profile') }), (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [settingRow('Linked devices', lucide_react_1.UsersRound, 'sessions'), settingRow('Starred messages', lucide_react_1.Star, 'starred'), settingRow('Settings', lucide_react_1.Settings, 'settings'), !!data.me.admin && settingRow('Manage accounts', lucide_react_1.Shield, 'admin')] })] })] })] });
+    return (0, jsx_runtime_1.jsxs)("aside", { className: "sidebar", children: [(0, jsx_runtime_1.jsxs)("header", { className: "side-head", children: [(0, jsx_runtime_1.jsxs)("div", { className: "mobile-tools", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: tab === 'archived' ? lucide_react_1.ChevronLeft : lucide_react_1.Ellipsis, label: tab === 'archived' ? 'Back' : 'More', className: "round", action: () => tab === 'archived' ? view('chats') : setMenu(!menu) }), (0, jsx_runtime_1.jsx)("span", {}), tab === 'chats' && (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Camera, label: "Camera", className: "round", action: camera }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: tab === 'you' ? lucide_react_1.Settings : lucide_react_1.Plus, label: tab === 'you' ? 'Settings' : tab === 'calls' ? 'New call' : tab === 'chats' ? 'New chat' : 'Add', className: tab === 'you' ? 'round' : 'green', action: add })] }), (0, jsx_runtime_1.jsxs)("div", { className: "title-line", children: [(0, jsx_runtime_1.jsx)("h1", { children: (0, lang_1.t)(title) }), (0, jsx_runtime_1.jsxs)("div", { className: "desk-tools", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Ellipsis, label: "More", className: "dots", action: () => setMenu(!menu) }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: tab === 'you' ? lucide_react_1.Settings : lucide_react_1.Plus, label: tab === 'calls' ? 'New call' : tab === 'chats' ? 'New chat' : 'Add', className: "green", action: add })] })] }), (chat || tab === 'calls' || tab === 'channels') && (0, jsx_runtime_1.jsx)("div", { className: chat ? 'chat-search-entry' : '', children: chat ? (0, jsx_runtime_1.jsxs)("button", { className: "search-entry", onClick: () => setSearchMobile(true), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Search, { size: 16 }), (0, lang_1.t)('Search')] }) : (0, jsx_runtime_1.jsx)(SearchBox, { value: query, change: setQuery, label: "Search" }) }), menu && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("button", { className: "menu-catcher", onClick: () => setMenu(false), "aria-label": (0, lang_1.t)('Close') }), (0, jsx_runtime_1.jsxs)("div", { className: "menu side-menu", children: [chat && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Search, label: (0, lang_1.t)('Search'), onClick: () => { setSearchMobile(true); setMenu(false); } }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.CheckCheck, label: (0, lang_1.t)('Read all'), onClick: () => { setMenu(false); run(async () => { await (0, api_1.api)('/read-all', {}); await refresh(); }); } }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.UsersRound, label: (0, lang_1.t)('New group'), onClick: () => { setMenu(false); dialog({ kind: 'group' }); } })] }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Settings, label: (0, lang_1.t)('Settings'), onClick: () => { setMenu(false); dialog({ kind: 'settings' }); } })] })] }), chat && (0, jsx_runtime_1.jsxs)("div", { className: "filters", "aria-label": (0, lang_1.t)('Chats'), children: [['All', 'Unread', 'Favorites', 'Groups', ...data.lists.map(l => l.id)].map(k => (0, jsx_runtime_1.jsx)("button", { className: filter === k ? 'selected' : '', "aria-pressed": filter === k, onClick: () => setFilter(k), children: data.lists.find(l => l.id === k)?.title || (0, lang_1.t)(k) }, k)), (0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('New list'), onClick: () => dialog({ kind: 'list' }), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Plus, { size: 16 }) })] })] }), (0, jsx_runtime_1.jsxs)("div", { className: "side-scroll", children: [chat && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [tab === 'chats' && (0, jsx_runtime_1.jsxs)("button", { className: "archive-row", onClick: () => view('archived'), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Archive, { size: 20 }), (0, lang_1.t)('Archived'), (0, jsx_runtime_1.jsx)("span", { children: data.rooms.filter(r => r.archived).length || '' })] }), rows.map(r => (0, jsx_runtime_1.jsx)(ChatRow_1.ChatRow, { r: r }, r.id)), !rows.length && (0, jsx_runtime_1.jsx)(common_1.Empty, { icon: lucide_react_1.Archive, title: query ? 'No results' : 'No chats here yet' })] }), tab === 'calls' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("div", { className: "call-shortcuts", children: [(0, jsx_runtime_1.jsxs)("button", { onClick: add, children: [(0, jsx_runtime_1.jsx)("span", { children: (0, jsx_runtime_1.jsx)(lucide_react_1.Phone, {}) }), (0, lang_1.t)('New call')] }), data.rooms.filter(r => r.favorite && r.kind !== 'channel' && r.kind !== 'saved').slice(0, 4).map(r => (0, jsx_runtime_1.jsxs)("button", { onClick: () => startCall(r.id, false), children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r, small: true }), (0, common_1.roomName)(data, r)] }, r.id))] }), (0, jsx_runtime_1.jsx)("h3", { className: "section-label", children: (0, lang_1.t)('Recent') }), data.calls.filter(c => { const r = data.rooms.find(r => r.id === c.conversationId); return r && (0, common_1.roomName)(data, r).toLowerCase().includes(query.toLowerCase()); }).map(c => { const r = data.rooms.find(x => x.id === c.conversationId); const missed = !c.answered && c.creatorId !== data.me.id; return (0, jsx_runtime_1.jsxs)("div", { className: "person-row", children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { className: missed ? 'danger' : '', children: (0, common_1.roomName)(data, r) }), (0, jsx_runtime_1.jsxs)("small", { children: [c.creatorId === data.me.id ? (0, jsx_runtime_1.jsx)(lucide_react_1.ArrowUpRight, { size: 13 }) : (0, jsx_runtime_1.jsx)(lucide_react_1.ArrowDownLeft, { size: 13 }), " ", (0, lang_1.t)(missed ? 'Missed' : c.creatorId === data.me.id ? 'Outgoing' : 'Incoming'), " \u00B7 ", (0, lang_1.day)(c.startedAt), " ", (0, lang_1.clock)(c.startedAt)] })] }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: c.video ? lucide_react_1.Video : lucide_react_1.Phone, label: c.video ? 'Video call' : 'Voice call', action: () => startCall(r.id, c.video) })] }, c.id); }), !data.calls.length && (0, jsx_runtime_1.jsx)(common_1.Empty, { icon: lucide_react_1.Phone, title: "No recent calls" })] }), tab === 'updates' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("h3", { className: "section-title", children: (0, lang_1.t)('Status') }), (0, jsx_runtime_1.jsxs)("button", { className: "person-row", onClick: () => dialog({ kind: 'status-new' }), children: [(0, jsx_runtime_1.jsxs)("span", { className: "avatar-plus", children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { p: data.me }), (0, jsx_runtime_1.jsx)("i", { children: "+" })] }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: (0, lang_1.t)('Add status') }), (0, jsx_runtime_1.jsx)("small", { children: (0, lang_1.t)('Status updates disappear after 24 hours.') })] })] }), data.statuses.length > 0 && (0, jsx_runtime_1.jsx)("h4", { className: "section-label", children: (0, lang_1.t)('Recent updates') }), data.statuses.filter((s, i, a) => a.findIndex(x => x.author === s.author) === i).map(s => { const p = data.people.find(x => x.id === s.author); const authorStories = data.statuses.filter(x => x.author === s.author); const unreadStory = authorStories.filter(x => !x.seen).at(-1) || authorStories.at(-1); return (0, jsx_runtime_1.jsxs)("button", { className: "person-row", onClick: () => dialog({ kind: 'story', id: unreadStory.id }), children: [(0, jsx_runtime_1.jsx)("span", { className: 'story-ring ' + (authorStories.every(x => x.seen) ? 'seen' : ''), children: (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: p }) }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: s.author === data.me.id ? (0, lang_1.t)('My status') : p?.name }), (0, jsx_runtime_1.jsx)("small", { children: (0, lang_1.clock)(s.created) })] })] }, s.id); }), (0, jsx_runtime_1.jsx)("div", { className: "mobile-channels", children: channelSection })] }), tab === 'channels' && channelSection, tab === 'communities' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("div", { className: "community-intro", children: [(0, jsx_runtime_1.jsxs)("div", { className: "community-art", "aria-hidden": "true", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.UsersRound, { size: 37 }), (0, jsx_runtime_1.jsx)(lucide_react_1.MessageCircle, { size: 23 })] }), (0, jsx_runtime_1.jsx)("h3", { children: (0, lang_1.t)('Create a community') }), (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('Bring related groups together in one place.') }), (0, jsx_runtime_1.jsxs)("button", { className: "primary", onClick: add, children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Plus, { size: 17 }), (0, lang_1.t)('New community')] })] }), data.communities.map(c => (0, jsx_runtime_1.jsxs)("section", { className: "community-card", children: [(0, jsx_runtime_1.jsx)("h3", { children: c.title }), c.about && (0, jsx_runtime_1.jsx)("p", { children: c.about }), c.rooms.map(id => { const r = data.rooms.find(r => r.id === id); return r && (0, jsx_runtime_1.jsx)(ChatRow_1.ChatRow, { r: r }, id); })] }, c.id))] }), tab === 'you' && (0, jsx_runtime_1.jsxs)("div", { className: "profile", children: [(0, jsx_runtime_1.jsxs)("div", { className: "profile-header", children: [(0, jsx_runtime_1.jsx)("button", { type: "button", className: "profile-avatar-trigger", "aria-label": (0, lang_1.t)('Profile photo'), onClick: () => data.me.avatar && dialog({ kind: 'avatar', id: data.me.id, mode: data.me.name }), children: (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: data.me }) }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("h2", { children: data.me.name }), (0, jsx_runtime_1.jsxs)("small", { dir: "ltr", children: ["@", data.me.username] })] })] }), data.me.about && (0, jsx_runtime_1.jsx)("p", { className: "about", children: data.me.about }), (0, jsx_runtime_1.jsx)("button", { className: "soft-btn", onClick: () => dialog({ kind: 'profile' }), children: (0, lang_1.t)('Edit profile') }), (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [settingRow('Linked devices', lucide_react_1.UsersRound, 'sessions'), settingRow('Security alerts', lucide_react_1.Shield, 'security'), settingRow('Starred messages', lucide_react_1.Star, 'starred'), settingRow('Settings', lucide_react_1.Settings, 'settings'), !!data.me.admin && settingRow('Manage accounts', lucide_react_1.Shield, 'admin')] })] })] }), searchMobile && (0, jsx_runtime_1.jsx)(GlobalSearch_1.GlobalSearch, { close: () => setSearchMobile(false) })] });
 }
 
 },
-24:function(module,exports,__require){
+25:function(module,exports,__require){
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.ChatRow = ChatRow;
+const jsx_runtime_1 = __require(1);
+const react_1 = __importStar(__require(4));
+const react_dom_1 = __require(12);
+const lucide_react_1 = __require(16);
+const api_1 = __require(19);
+const lang_1 = __require(17);
+const common_1 = __require(20);
+const presence_1 = __require(21);
+// A read-only message peek: unlike Thread it NEVER calls /read or /delivered.
+function ChatPeek({ room, close }) {
+    const { data, dialog, openRoom } = (0, common_1.useApp)();
+    const [messages, setMessages] = (0, react_1.useState)([]), [loading, setLoading] = (0, react_1.useState)(true);
+    (0, react_1.useEffect)(() => {
+        let live = true;
+        (0, api_1.api)('/messages?room=' + encodeURIComponent(room.id))
+            .then(x => { if (live)
+            setMessages(x.items.slice(-5)); }).catch(() => { }).finally(() => { if (live)
+            setLoading(false); });
+        return () => { live = false; };
+    }, [room.id]);
+    (0, react_1.useEffect)(() => {
+        const onKey = (e) => { if (e.key === 'Escape') {
+            e.preventDefault();
+            close();
+        } };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+    }, [close]);
+    return (0, react_dom_1.createPortal)((0, jsx_runtime_1.jsx)("div", { className: "peek-veil", role: "presentation", onPointerDown: e => e.stopPropagation(), onClick: close, children: (0, jsx_runtime_1.jsxs)("section", { className: "peek-card", role: "dialog", "aria-modal": "true", "aria-label": (0, lang_1.t)('Chat preview'), onClick: e => e.stopPropagation(), children: [(0, jsx_runtime_1.jsxs)("header", { children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: room, small: true }), (0, jsx_runtime_1.jsx)("strong", { dir: "auto", children: (0, common_1.roomName)(data, room) }), (0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('Close'), onClick: close, children: (0, jsx_runtime_1.jsx)(lucide_react_1.X, { size: 20 }) })] }), (0, jsx_runtime_1.jsx)("div", { className: "peek-messages", children: loading ? (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('Loading') }) : messages.length ? messages.map(m => (0, jsx_runtime_1.jsxs)("div", { className: 'peek-message ' + (m.sender === data.me.id ? 'mine' : ''), children: [(0, jsx_runtime_1.jsx)("small", { children: data.people.find(p => p.id === m.sender)?.name }), (0, jsx_runtime_1.jsx)("div", { dir: "auto", children: m.deleted ? (0, lang_1.t)('This message was deleted') : m.body || (m.file ? (0, lang_1.t)('Photo or video') : '') })] }, m.id)) : (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('No messages yet') }) }), (0, jsx_runtime_1.jsxs)("footer", { children: [(0, jsx_runtime_1.jsx)("button", { onClick: close, children: (0, lang_1.t)('Close') }), (0, jsx_runtime_1.jsx)("button", { onClick: () => { close(); openRoom(room.id); }, children: (0, lang_1.t)('Open chat') }), (0, jsx_runtime_1.jsxs)("button", { onClick: () => { close(); dialog({ kind: 'room-menu', id: room.id }); }, children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Ellipsis, { size: 15 }), (0, lang_1.t)('More')] })] })] }) }), document.body);
+}
+const ACTION_WIDTH = 164;
+const SWIPE_THRESHOLD = 47;
+const DRAG_THRESHOLD = 13;
+const newGesture = () => ({ startX: 0, startY: 0, dx: 0, down: false, drag: false, held: false, pointer: null });
+function ChatRow({ r }) {
+    const { data, active, openRoom, dialog, refresh, run } = (0, common_1.useApp)();
+    const [offset, setOffset] = (0, react_1.useState)(0), [peek, setPeek] = (0, react_1.useState)(false), [dragging, setDragging] = (0, react_1.useState)(false);
+    const wrapper = (0, react_1.useRef)(null), gesture = (0, react_1.useRef)(newGesture());
+    const timer = (0, react_1.useRef)(undefined), suppressClick = (0, react_1.useRef)(false), reset = (0, react_1.useRef)(undefined);
+    const clear = () => clearTimeout(timer.current);
+    const closeSwipe = () => setOffset(0);
+    const swipeOpen = offset !== 0;
+    (0, react_1.useEffect)(() => () => { clear(); clearTimeout(reset.current); }, []);
+    (0, react_1.useEffect)(() => {
+        if (!swipeOpen)
+            return;
+        const dismiss = (e) => { if (!wrapper.current?.contains(e.target))
+            closeSwipe(); };
+        const onAnother = (e) => { if (e.detail !== r.id)
+            closeSwipe(); };
+        document.addEventListener('pointerdown', dismiss, true);
+        window.addEventListener('sora-swipe-open', onAnother);
+        return () => { document.removeEventListener('pointerdown', dismiss, true); window.removeEventListener('sora-swipe-open', onAnother); };
+    }, [swipeOpen, r.id]);
+    function hold() {
+        if (!gesture.current.down || gesture.current.drag)
+            return;
+        gesture.current.held = true;
+        suppressClick.current = true;
+        closeSwipe();
+        if (r.locked && !r.unlocked)
+            dialog({ kind: 'unlock-chat', id: r.id });
+        else
+            setPeek(true);
+        if (navigator.vibrate)
+            navigator.vibrate(8);
+    }
+    function begin(e) {
+        if (e.button !== 0 || !e.isPrimary)
+            return;
+        clear();
+        clearTimeout(reset.current);
+        gesture.current = { startX: e.clientX, startY: e.clientY, dx: 0, down: true, drag: false, held: false, pointer: e.pointerId };
+        suppressClick.current = false;
+        // Pointer capture here would steal the initial tap and the three-dot button.
+        // Capture only after a horizontal gesture has been recognized.
+        if (!offset)
+            timer.current = setTimeout(hold, 510);
+    }
+    function move(e) {
+        const g = gesture.current;
+        if (!g.down || g.pointer !== e.pointerId || g.held)
+            return;
+        const dx = e.clientX - g.startX, dy = e.clientY - g.startY;
+        if (!g.drag && Math.abs(dy) > 11 && Math.abs(dy) >= Math.abs(dx)) {
+            clear();
+            g.down = false;
+            suppressClick.current = true;
+            reset.current = setTimeout(() => { suppressClick.current = false; }, 350);
+            return; // Preserve native vertical list scrolling.
+        }
+        if (!g.drag && Math.abs(dx) > DRAG_THRESHOLD && Math.abs(dx) > Math.abs(dy) * 1.3) {
+            clear();
+            g.drag = true;
+            setDragging(true);
+            try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+            }
+            catch { }
+        }
+        if (g.drag) {
+            if (e.cancelable)
+                e.preventDefault();
+            g.dx = Math.max(-ACTION_WIDTH, Math.min(ACTION_WIDTH, dx));
+            setOffset(g.dx);
+        }
+    }
+    function end(e) {
+        clear();
+        const g = gesture.current;
+        if (g.pointer !== e.pointerId)
+            return;
+        if (g.drag) {
+            const next = Math.abs(g.dx) >= SWIPE_THRESHOLD ? Math.sign(g.dx) * ACTION_WIDTH : 0;
+            suppressClick.current = true;
+            setOffset(next);
+            if (next)
+                window.dispatchEvent(new CustomEvent('sora-swipe-open', { detail: r.id }));
+            // Synthetic click fires immediately after pointerup on modern mobile/desktop browsers.
+            reset.current = setTimeout(() => { suppressClick.current = false; }, 350);
+        }
+        else if (g.held) {
+            suppressClick.current = true;
+            reset.current = setTimeout(() => { suppressClick.current = false; }, 350);
+        }
+        g.down = false;
+        g.drag = false;
+        g.pointer = null;
+        setDragging(false);
+    }
+    function cancel(e) { clear(); if (gesture.current.pointer !== e.pointerId)
+        return; gesture.current = newGesture(); setDragging(false); closeSwipe(); }
+    function tap() {
+        if (suppressClick.current || gesture.current.held) {
+            suppressClick.current = false;
+            return;
+        }
+        if (offset !== 0) {
+            closeSwipe();
+            return;
+        }
+        if (r.locked && !r.unlocked)
+            dialog({ kind: 'unlock-chat', id: r.id });
+        else
+            openRoom(r.id);
+    }
+    function change(key, value) { closeSwipe(); run(async () => { await (0, api_1.api)('/rooms/' + r.id, { key, value }); await refresh(); }); }
+    const last = r.locked && !r.unlocked ? (0, lang_1.t)('Locked chat') : r.last_system ? (0, presence_1.memberJoinText)(data.people.find(p => p.id === r.last_sender)?.name || (0, lang_1.t)('Member'), (0, common_1.roomName)(data, r)) : r.last_deleted ? (0, lang_1.t)('This message was deleted') : r.last_body || (r.last_mime ? (0, lang_1.t)(r.last_mime.startsWith('image/') ? 'Photo' : r.last_mime.startsWith('audio/') ? 'Voice message' : r.last_mime.startsWith('video/') ? 'Video' : 'Document') : '');
+    return (0, jsx_runtime_1.jsxs)("div", { ref: wrapper, className: 'chat-swipe ' + (active === r.id ? 'selected ' : '') + (dragging ? 'dragging ' : '') + (offset > 0 ? 'show-actions-right' : offset < 0 ? 'show-actions-left' : ''), children: [(0, jsx_runtime_1.jsxs)("div", { className: "swipe-actions swipe-left", "aria-hidden": offset >= 0, children: [(0, jsx_runtime_1.jsx)("button", { tabIndex: offset < 0 ? 0 : -1, onClick: () => change('unread', true), children: (0, lang_1.t)('Unread') }), (0, jsx_runtime_1.jsxs)("button", { tabIndex: offset < 0 ? 0 : -1, onClick: () => change('pinned', !r.pinned), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Pin, { size: 18 }), (0, lang_1.t)(r.pinned ? 'Unpin chat' : 'Pin chat')] })] }), (0, jsx_runtime_1.jsxs)("div", { className: "swipe-actions swipe-right", "aria-hidden": offset <= 0, children: [(0, jsx_runtime_1.jsxs)("button", { tabIndex: offset > 0 ? 0 : -1, onClick: () => { closeSwipe(); dialog({ kind: 'room-menu', id: r.id }); }, children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Ellipsis, { size: 19 }), (0, lang_1.t)('More')] }), (0, jsx_runtime_1.jsxs)("button", { tabIndex: offset > 0 ? 0 : -1, onClick: () => change('archived', !r.archived), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Archive, { size: 18 }), (0, lang_1.t)(r.archived ? 'Unarchive' : 'Archive')] })] }), (0, jsx_runtime_1.jsxs)("div", { className: "chat-line", style: { transform: `translate3d(${offset}px,0,0)` }, children: [(0, jsx_runtime_1.jsxs)("button", { type: "button", className: "chat-row", onClick: tap, onContextMenu: e => { e.preventDefault(); clear(); if (gesture.current.held)
+                            return; closeSwipe(); if (e.nativeEvent.button === 2)
+                            dialog({ kind: 'room-menu', id: r.id });
+                        else if (r.locked && !r.unlocked)
+                            dialog({ kind: 'unlock-chat', id: r.id });
+                        else
+                            setPeek(true); }, onPointerDown: begin, onPointerMove: move, onPointerUp: end, onPointerCancel: cancel, onPointerLeave: () => { if (gesture.current.down && !gesture.current.drag)
+                            clear(); }, children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r }), (0, jsx_runtime_1.jsxs)("span", { className: "chat-copy", children: [(0, jsx_runtime_1.jsxs)("span", { className: "chat-top", children: [(0, jsx_runtime_1.jsx)("b", { dir: "auto", children: (0, common_1.roomName)(data, r) }), (0, jsx_runtime_1.jsx)("time", { children: r.last_at ? (0, common_1.roomTime)(r.last_at) : '' })] }), (0, jsx_runtime_1.jsxs)("span", { className: "chat-bottom", children: [(0, jsx_runtime_1.jsxs)("span", { className: "preview", children: [!r.last_system && r.last_sender === data.me.id && (r.receipt === 'sent' ? (0, jsx_runtime_1.jsx)(lucide_react_1.Check, { size: 15 }) : (0, jsx_runtime_1.jsx)(lucide_react_1.CheckCheck, { className: r.receipt === 'read' ? 'read' : '', size: 16 })), (0, jsx_runtime_1.jsx)("span", { dir: "auto", children: last || (r.kind === 'saved' ? (0, lang_1.t)('Message yourself') : (0, lang_1.t)('No messages yet')) })] }), (0, jsx_runtime_1.jsxs)("span", { className: "row-bits", children: [!!r.muted && (0, jsx_runtime_1.jsx)(lucide_react_1.VolumeX, { size: 13 }), " ", !!r.pinned && (0, jsx_runtime_1.jsx)(lucide_react_1.Pin, { size: 13, fill: "currentColor" }), r.unread > 0 && (0, jsx_runtime_1.jsx)("em", { children: (0, lang_1.count)(r.unread) })] })] })] })] }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: "row-more", "aria-label": (0, lang_1.t)('Options') + ' · ' + (0, common_1.roomName)(data, r), onClick: e => { e.stopPropagation(); clear(); closeSwipe(); dialog({ kind: 'room-menu', id: r.id }); }, children: (0, jsx_runtime_1.jsx)(lucide_react_1.Ellipsis, { size: 17 }) })] }), peek && (0, jsx_runtime_1.jsx)(ChatPeek, { room: r, close: () => { setPeek(false); gesture.current = newGesture(); suppressClick.current = false; } })] });
+}
+
+},
+26:function(module,exports,__require){
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.GlobalSearch = GlobalSearch;
+const jsx_runtime_1 = __require(1);
+const react_1 = __importStar(__require(4));
+const lucide_react_1 = __require(16);
+const api_1 = __require(19);
+const lang_1 = __require(17);
+const common_1 = __require(20);
+const kinds = [{ id: 'photos', label: 'Photos', Icon: lucide_react_1.Camera }, { id: 'gifs', label: 'GIFs', Icon: lucide_react_1.Image }, { id: 'links', label: 'Links', Icon: lucide_react_1.Link }, { id: 'videos', label: 'Videos', Icon: lucide_react_1.Video }, { id: 'documents', label: 'Documents', Icon: lucide_react_1.FileText }];
+function GlobalSearch({ close }) {
+    const { data, openRoom } = (0, common_1.useApp)();
+    const [query, setQuery] = (0, react_1.useState)(''), [kind, setKind] = (0, react_1.useState)('all'), [results, setResults] = (0, react_1.useState)([]), [more, setMore] = (0, react_1.useState)(false), [busy, setBusy] = (0, react_1.useState)(false);
+    const input = (0, react_1.useRef)(null), request = (0, react_1.useRef)(0);
+    const key = 'sora-recent-search:' + data.me.id;
+    const [recent, setRecent] = (0, react_1.useState)(() => { try {
+        return JSON.parse(localStorage.getItem(key) || '[]').slice(0, 8);
+    }
+    catch {
+        return [];
+    } });
+    (0, react_1.useEffect)(() => { input.current?.focus(); }, []);
+    (0, react_1.useEffect)(() => {
+        const id = ++request.current;
+        if (!query.trim() && kind === 'all') {
+            setResults([]);
+            setMore(false);
+            setBusy(false);
+            return;
+        }
+        setBusy(true);
+        const timer = setTimeout(() => (0, api_1.api)('/search?q=' + encodeURIComponent(query.trim()) + '&kind=' + kind).then(res => {
+            if (request.current === id) {
+                setResults(res.items);
+                setMore(res.more);
+            }
+        }).catch(() => { if (request.current === id)
+            setResults([]); }).finally(() => { if (request.current === id)
+            setBusy(false); }), 200);
+        return () => clearTimeout(timer);
+    }, [query, kind]);
+    function remember(id) { const next = [id, ...recent.filter(x => x !== id)].slice(0, 8); setRecent(next); try {
+        localStorage.setItem(key, JSON.stringify(next));
+    }
+    catch { } }
+    function choose(id) { remember(id); close(); openRoom(id); }
+    async function older() { const before = results.at(-1)?.seq; if (!before)
+        return; setBusy(true); try {
+        const page = await (0, api_1.api)('/search?q=' + encodeURIComponent(query.trim()) + '&kind=' + kind + '&before=' + before);
+        setResults(a => [...a, ...page.items]);
+        setMore(page.more);
+    }
+    finally {
+        setBusy(false);
+    } }
+    const people = data.people.filter(p => p.id !== data.me.id && p.enabled && (p.name + ' ' + p.username).toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 8);
+    return (0, jsx_runtime_1.jsxs)("section", { className: "global-search", role: "dialog", "aria-modal": "true", "aria-label": (0, lang_1.t)('Search'), children: [(0, jsx_runtime_1.jsxs)("header", { className: "global-search-head", children: [(0, jsx_runtime_1.jsxs)("div", { className: "global-input", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Search, { size: 19 }), (0, jsx_runtime_1.jsx)("input", { ref: input, value: query, onChange: e => setQuery(e.target.value), placeholder: (0, lang_1.t)('Search'), "aria-label": (0, lang_1.t)('Search') }), query && (0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('Clear all'), onClick: () => setQuery(''), children: (0, jsx_runtime_1.jsx)(lucide_react_1.X, { size: 18 }) })] }), (0, jsx_runtime_1.jsx)("button", { className: "global-cancel", onClick: close, children: (0, lang_1.t)('Cancel') })] }), (0, jsx_runtime_1.jsxs)("div", { className: "global-search-scroll", children: [!query && kind === 'all' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("div", { className: "search-heading", children: [(0, jsx_runtime_1.jsx)("h3", { children: (0, lang_1.t)('Recent searches') }), (0, jsx_runtime_1.jsx)("button", { onClick: () => { setRecent([]); try {
+                                            localStorage.removeItem(key);
+                                        }
+                                        catch { } }, children: (0, lang_1.t)('Clear all') })] }), (0, jsx_runtime_1.jsx)("div", { className: "recent-people", children: recent.map(id => { const room = data.rooms.find(r => r.id === id); if (!room)
+                                    return null; return (0, jsx_runtime_1.jsxs)("button", { onClick: () => choose(id), children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: room }), (0, jsx_runtime_1.jsx)("span", { children: (0, common_1.roomName)(data, room) })] }, id); }) }), (0, jsx_runtime_1.jsx)("h3", { className: "search-heading", children: (0, lang_1.t)('Media') })] }), (0, jsx_runtime_1.jsxs)("div", { className: "global-categories", children: [(kind === 'all' ? kinds : kinds.filter(x => x.id === kind)).map(k => (0, jsx_runtime_1.jsxs)("button", { onClick: () => setKind(kind === k.id ? 'all' : k.id), children: [(0, jsx_runtime_1.jsx)(k.Icon, { size: 21 }), (0, jsx_runtime_1.jsx)("span", { children: (0, lang_1.t)(k.label) }), (0, jsx_runtime_1.jsx)(lucide_react_1.ChevronRight, { size: 17 })] }, k.id)), kind !== 'all' && (0, jsx_runtime_1.jsxs)("button", { onClick: () => setKind('all'), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.ArrowLeft, { size: 17 }), (0, lang_1.t)('All results')] })] }), !!query && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("h3", { className: "search-heading", children: (0, lang_1.t)('People and chats') }), data.rooms.filter(r => (0, common_1.roomName)(data, r).toLowerCase().includes(query.toLowerCase())).slice(0, 12).map(room => (0, jsx_runtime_1.jsxs)("button", { className: "global-result", onClick: () => choose(room.id), children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: room }), (0, jsx_runtime_1.jsx)("span", { children: (0, common_1.roomName)(data, room) })] }, room.id)), people.map(p => (0, jsx_runtime_1.jsxs)("button", { className: "global-result", onClick: () => { const r = data.rooms.find(r => r.kind === 'direct' && r.members.includes(p.id)); if (r)
+                                    choose(r.id);
+                                else
+                                    (0, api_1.api)('/rooms', { kind: 'direct', members: [p.id] }).then(r => choose(r.id)).catch(() => { }); }, children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { p: p }), (0, jsx_runtime_1.jsx)("span", { children: p.name })] }, p.id))] }), (query || kind !== 'all') && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("h3", { className: "search-heading", children: (0, lang_1.t)('Messages and files') }), results.map(row => (0, jsx_runtime_1.jsxs)("button", { className: "global-result", onClick: () => choose(row.room), children: [(0, jsx_runtime_1.jsx)("span", { className: "result-symbol", children: row.file?.type.startsWith('image/') ? (0, jsx_runtime_1.jsx)(lucide_react_1.Image, {}) : (0, jsx_runtime_1.jsx)(lucide_react_1.Search, {}) }), (0, jsx_runtime_1.jsxs)("span", { className: "result-body", children: [(0, jsx_runtime_1.jsx)("strong", { children: data.rooms.find(r => r.id === row.room) ? (0, common_1.roomName)(data, data.rooms.find(r => r.id === row.room)) : (0, lang_1.t)('Chats') }), (0, jsx_runtime_1.jsx)("small", { dir: "auto", children: row.body || row.file?.name })] }), (0, jsx_runtime_1.jsx)("time", { children: (0, lang_1.clock)(row.created) })] }, row.id)), !results.length && !busy && (0, jsx_runtime_1.jsx)("p", { className: "muted", children: (0, lang_1.t)('No results') }), more && (0, jsx_runtime_1.jsx)("button", { className: "text-button", onClick: older, disabled: busy, children: (0, lang_1.t)('Show more') })] })] })] });
+}
+
+},
+27:function(module,exports,__require){
 "use strict";
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
@@ -76445,43 +77004,204 @@ const lucide_react_1 = __require(16);
 const api_1 = __require(19);
 const lang_1 = __require(17);
 const common_1 = __require(20);
+const composer_1 = __require(28);
+const voice_1 = __require(29);
+const PhotoViewer_1 = __require(30);
+const presence_1 = __require(21);
 exports.reactionSet = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🎉', '🔥', '👏', '💚'];
 const messageLabel = (m) => m.deleted ? (0, lang_1.t)('This message was deleted') : m.body || (m.file ? (0, lang_1.t)(m.file.type.startsWith('image/') ? 'Photo' : m.file.type.startsWith('audio/') ? 'Voice message' : m.file.type.startsWith('video/') ? 'Video' : 'Document') : '');
 exports.messageLabel = messageLabel;
 function LinkedText({ text }) { return (0, jsx_runtime_1.jsx)(jsx_runtime_1.Fragment, { children: text.split(/(https?:\/\/[^\s<>]+)/gi).map((part, i) => /^https?:\/\//i.test(part) ? (0, jsx_runtime_1.jsx)("a", { href: part, target: "_blank", rel: "noopener noreferrer", children: part }, i) : (0, jsx_runtime_1.jsx)(react_1.default.Fragment, { children: part }, i)) }); }
-function MediaFile({ file }) {
+function MediaFile({ file, onPhotoOpen }) {
+    const [standalone, setStandalone] = (0, react_1.useState)(false);
     const url = '/api/files/' + file.id;
     if (file.type.startsWith('image/'))
-        return (0, jsx_runtime_1.jsx)("a", { className: "media-image", href: url, target: "_blank", rel: "noopener", children: (0, jsx_runtime_1.jsx)("img", { src: url, alt: file.name, loading: "lazy" }) });
+        return (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("button", { type: "button", className: "media-image", "aria-label": (0, lang_1.t)('Open photo'), title: (0, lang_1.t)('Open photo'), onClick: () => onPhotoOpen ? onPhotoOpen(file.id) : setStandalone(true), children: (0, jsx_runtime_1.jsx)("img", { src: url, alt: file.name, loading: "lazy" }) }), standalone && (0, jsx_runtime_1.jsx)(PhotoViewer_1.PhotoViewer, { photos: [{ id: file.id, file }], initialId: file.id, close: () => setStandalone(false) })] });
     if (file.type.startsWith('video/'))
         return (0, jsx_runtime_1.jsx)("video", { className: "media-video", controls: true, playsInline: true, preload: "metadata", src: url });
     if (file.type.startsWith('audio/'))
-        return (0, jsx_runtime_1.jsx)("audio", { className: "media-audio", controls: true, preload: "metadata", src: url });
+        return /^voice-/i.test(file.name) ? (0, jsx_runtime_1.jsx)(voice_1.VoicePlayer, { file: file }) : (0, jsx_runtime_1.jsx)("audio", { className: "media-audio", controls: true, preload: "metadata", src: url });
     return (0, jsx_runtime_1.jsxs)("a", { className: "doc-file", href: url, download: file.name, children: [(0, jsx_runtime_1.jsx)(lucide_react_1.FileText, { size: 28 }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: file.name }), (0, jsx_runtime_1.jsxs)("small", { children: [(0, lang_1.count)(Math.ceil(file.size / 1024)), " KB"] })] }), (0, jsx_runtime_1.jsx)(lucide_react_1.ArrowDownToLine, { size: 17 })] });
 }
-function Bubble({ m, group, open }) {
-    const { data } = (0, common_1.useApp)(), mine = m.sender === data.me.id, timer = (0, react_1.useRef)(undefined), point = (0, react_1.useRef)([0, 0]);
+function Bubble({ m, group, open, onPhotoOpen, delivery }) {
+    const { data } = (0, common_1.useApp)(), mine = m.sender === data.me.id, timer = (0, react_1.useRef)(undefined), point = (0, react_1.useRef)([0, 0]), longPressed = (0, react_1.useRef)(false), [pressing, setPressing] = (0, react_1.useState)(false);
     (0, react_1.useEffect)(() => () => clearTimeout(timer.current), []);
     const recipients = data.rooms.find(r => r.id === m.room)?.members.filter(id => id !== m.sender) || [];
     const readAll = recipients.every(id => m.readBy.includes(id)), deliveredAll = recipients.every(id => m.deliveredTo.includes(id));
     const name = (id) => data.people.find(p => p.id === id)?.name || '';
-    return (0, jsx_runtime_1.jsx)("div", { className: 'msg-line ' + (mine ? 'mine' : 'theirs'), children: (0, jsx_runtime_1.jsxs)("article", { className: 'bubble ' + (m.file ? 'has-file' : ''), "data-message-id": m.id, tabIndex: 0, onContextMenu: e => { e.preventDefault(); open(); }, onPointerDown: e => { if (e.pointerType !== 'touch')
-                return; point.current = [e.clientX, e.clientY]; timer.current = setTimeout(open, 480); }, onPointerMove: e => { if (Math.hypot(e.clientX - point.current[0], e.clientY - point.current[1]) > 9)
-                clearTimeout(timer.current); }, onPointerUp: () => clearTimeout(timer.current), onPointerCancel: () => clearTimeout(timer.current), onKeyDown: e => { if (e.key === 'ContextMenu' || e.shiftKey && e.key === 'F10') {
+    if (m.system)
+        return (0, jsx_runtime_1.jsx)("div", { className: "system-line", children: (0, jsx_runtime_1.jsx)("span", { children: (0, presence_1.memberJoinText)(name(m.sender), data.rooms.find(r => r.id === m.room)?.title || (0, lang_1.t)('the group')) }) });
+    return (0, jsx_runtime_1.jsx)("div", { className: 'msg-line ' + (mine ? 'mine' : 'theirs'), children: (0, jsx_runtime_1.jsxs)("article", { className: 'bubble ' + (m.file ? 'has-file ' : '') + (pressing ? 'pressing' : ''), "data-message-id": m.id, tabIndex: 0, onContextMenu: e => { e.preventDefault(); open(); }, onDragStart: e => e.preventDefault(), onPointerDown: e => { if (e.pointerType !== 'touch' && e.pointerType !== 'pen')
+                return; point.current = [e.clientX, e.clientY]; longPressed.current = false; setPressing(true); timer.current = setTimeout(() => { longPressed.current = true; if (navigator.vibrate)
+                navigator.vibrate(8); open(); setPressing(false); }, 460); }, onPointerMove: e => { if (Math.hypot(e.clientX - point.current[0], e.clientY - point.current[1]) > 9) {
+                clearTimeout(timer.current);
+                setPressing(false);
+            } }, onPointerUp: () => { clearTimeout(timer.current); setPressing(false); }, onPointerCancel: () => { clearTimeout(timer.current); setPressing(false); }, onKeyDown: e => { if (e.key === 'ContextMenu' || e.shiftKey && e.key === 'F10') {
                 e.preventDefault();
                 open();
-            } }, children: [group && !mine && (0, jsx_runtime_1.jsx)("b", { className: "sender-name", children: name(m.sender) }), m.forwarded && !m.deleted && (0, jsx_runtime_1.jsxs)("small", { className: "forwarded", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Forward, { size: 13 }), (0, lang_1.t)('Forwarded')] }), m.quote && !m.deleted && (0, jsx_runtime_1.jsxs)("blockquote", { children: [(0, jsx_runtime_1.jsx)("b", { children: name(m.quote.sender) }), (0, jsx_runtime_1.jsx)("span", { dir: "auto", children: m.quote.deleted ? (0, lang_1.t)('This message was deleted') : m.quote.body || (0, lang_1.t)('Document') })] }), m.file && (0, jsx_runtime_1.jsx)(MediaFile, { file: m.file }), m.deleted ? (0, jsx_runtime_1.jsxs)("i", { className: "deleted", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Ban, { size: 15 }), (0, lang_1.t)('This message was deleted')] }) : m.body && (0, jsx_runtime_1.jsx)("span", { className: "bubble-body", dir: "auto", children: (0, jsx_runtime_1.jsx)(LinkedText, { text: m.body }) }), (0, jsx_runtime_1.jsxs)("span", { className: "msg-meta", children: [m.starred && (0, jsx_runtime_1.jsx)(lucide_react_1.Star, { size: 11, fill: "currentColor" }), m.edited && !m.deleted && (0, lang_1.t)('Edited') + ' ', (0, lang_1.clock)(m.created), mine && (deliveredAll || readAll ? (0, jsx_runtime_1.jsx)(lucide_react_1.CheckCheck, { className: readAll ? 'read' : '', size: 16 }) : (0, jsx_runtime_1.jsx)(lucide_react_1.Check, { size: 14 }))] }), m.reactions.length > 0 && (0, jsx_runtime_1.jsxs)("button", { className: "reactions", onClick: open, "aria-label": (0, lang_1.t)('Reactions'), children: [[...new Set(m.reactions.map(x => x.emoji))].join(' '), m.reactions.length > 1 && ' ' + (0, lang_1.count)(m.reactions.length)] }), !m.deleted && (0, jsx_runtime_1.jsx)("button", { className: "bubble-more", "aria-label": (0, lang_1.t)('Options'), onClick: open, children: (0, jsx_runtime_1.jsx)(lucide_react_1.Ellipsis, { size: 15 }) })] }) });
+            } }, children: [group && !mine && (0, jsx_runtime_1.jsx)("b", { className: "sender-name", children: name(m.sender) }), m.forwarded && !m.deleted && (0, jsx_runtime_1.jsxs)("small", { className: "forwarded", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Forward, { size: 13 }), (0, lang_1.t)('Forwarded')] }), m.quote && !m.deleted && (0, jsx_runtime_1.jsxs)("blockquote", { children: [(0, jsx_runtime_1.jsx)("b", { children: name(m.quote.sender) }), (0, jsx_runtime_1.jsx)("span", { dir: "auto", children: m.quote.deleted ? (0, lang_1.t)('This message was deleted') : m.quote.body || (0, lang_1.t)('Document') })] }), m.file && (0, jsx_runtime_1.jsx)(MediaFile, { file: m.file, onPhotoOpen: id => { if (longPressed.current) {
+                        longPressed.current = false;
+                        return;
+                    } onPhotoOpen(id); } }), m.deleted ? (0, jsx_runtime_1.jsxs)("i", { className: "deleted", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Ban, { size: 15 }), (0, lang_1.t)('This message was deleted')] }) : m.body && (0, jsx_runtime_1.jsx)("span", { className: "bubble-body", dir: "auto", children: (0, jsx_runtime_1.jsx)(LinkedText, { text: m.body }) }), (0, jsx_runtime_1.jsxs)("span", { className: "msg-meta", children: [m.starred && (0, jsx_runtime_1.jsx)(lucide_react_1.Star, { size: 11, fill: "currentColor" }), m.edited && !m.deleted && (0, lang_1.t)('Edited') + ' ', (0, lang_1.clock)(m.created), mine && (delivery === 'sending' ? (0, jsx_runtime_1.jsx)(lucide_react_1.Clock3, { size: 14 }) : delivery === 'failed' ? (0, jsx_runtime_1.jsx)(lucide_react_1.AlertCircle, { size: 14 }) : delivery === 'sent' ? (0, jsx_runtime_1.jsx)(lucide_react_1.Check, { size: 14 }) : deliveredAll || readAll ? (0, jsx_runtime_1.jsx)(lucide_react_1.CheckCheck, { className: readAll ? 'read' : '', size: 16 }) : (0, jsx_runtime_1.jsx)(lucide_react_1.Check, { size: 14 }))] }), m.reactions.length > 0 && (0, jsx_runtime_1.jsxs)("button", { className: "reactions", onClick: open, "aria-label": (0, lang_1.t)('Reactions'), children: [[...new Set(m.reactions.map(x => x.emoji))].join(' '), m.reactions.length > 1 && ' ' + (0, lang_1.count)(m.reactions.length)] }), !m.deleted && (0, jsx_runtime_1.jsx)("button", { className: "bubble-more", "aria-label": (0, lang_1.t)('Options'), onClick: open, children: (0, jsx_runtime_1.jsx)(lucide_react_1.Ellipsis, { size: 15 }) })] }) });
 }
 function Thread({ room, back, quoted }) {
     const { data, revision, refresh, run, dialog, say, connected, startCall } = (0, common_1.useApp)(), [items, setItems] = (0, react_1.useState)([]), [more, setMore] = (0, react_1.useState)(false), [busy, setBusy] = (0, react_1.useState)(false);
     const [draft, setDraft] = (0, react_1.useState)(''), [quote, setQuote] = (0, react_1.useState)(null), [pop, setPop] = (0, react_1.useState)(''), [search, setSearch] = (0, react_1.useState)(false), [needle, setNeedle] = (0, react_1.useState)(''), [typing, setTyping] = (0, react_1.useState)('');
-    const [recording, setRecording] = (0, react_1.useState)(false), [seconds, setSeconds] = (0, react_1.useState)(0);
-    const active = (0, react_1.useRef)(true), bottom = (0, react_1.useRef)(null), list = (0, react_1.useRef)(null), input = (0, react_1.useRef)(null), uploadRef = (0, react_1.useRef)(null);
-    const near = (0, react_1.useRef)(true), lastScroll = (0, react_1.useRef)(''), lastType = (0, react_1.useRef)(0), wasRead = (0, react_1.useRef)(0), oldest = (0, react_1.useRef)(0), loadId = (0, react_1.useRef)(0), retryId = (0, react_1.useRef)(null);
+    const [voicePhase, setVoicePhase] = (0, react_1.useState)('idle');
+    const [voiceLocked, setVoiceLocked] = (0, react_1.useState)(false), [voicePaused, setVoicePaused] = (0, react_1.useState)(false);
+    const [voiceStream, setVoiceStream] = (0, react_1.useState)(null);
+    const [seconds, setSeconds] = (0, react_1.useState)(0), [presenceNow, setPresenceNow] = (0, react_1.useState)(Date.now());
+    const recording = voicePhase !== 'idle';
+    (0, react_1.useEffect)(() => { const timer = setInterval(() => setPresenceNow(Date.now()), 30000); return () => clearInterval(timer); }, []);
+    const active = (0, react_1.useRef)(true), bottom = (0, react_1.useRef)(null), list = (0, react_1.useRef)(null), flow = (0, react_1.useRef)(null), input = (0, react_1.useRef)(null), uploadRef = (0, react_1.useRef)(null);
+    const near = (0, react_1.useRef)(true), lastType = (0, react_1.useRef)(0), wasRead = (0, react_1.useRef)(0), oldest = (0, react_1.useRef)(0), loadId = (0, react_1.useRef)(0);
+    const positioned = (0, react_1.useRef)(false), smoothJump = (0, react_1.useRef)(false), prepend = (0, react_1.useRef)(null);
+    const [historyReady, setHistoryReady] = (0, react_1.useState)(false), [showJump, setShowJump] = (0, react_1.useState)(false);
+    const [openedPhoto, setOpenedPhoto] = (0, react_1.useState)(null);
     const recorder = (0, react_1.useRef)(null), stream = (0, react_1.useRef)(null), cancelRec = (0, react_1.useRef)(false);
+    const voicePhaseRef = (0, react_1.useRef)('idle');
+    const voiceLockedRef = (0, react_1.useRef)(false), voicePausedRef = (0, react_1.useRef)(false), voiceRequest = (0, react_1.useRef)(0);
+    const voiceGesture = (0, react_1.useRef)(null);
+    const voiceElapsed = (0, react_1.useRef)(0), voiceStartedAt = (0, react_1.useRef)(0);
+    // The text field grows with wrapped lines, shrinking again after deletes/sends.
+    // A layout effect keeps the caret and footer in their correct positions before paint.
+    (0, react_1.useLayoutEffect)(() => { if (input.current)
+        (0, composer_1.resizeMessageComposer)(input.current); }, [draft, recording, room.id]);
+    (0, react_1.useEffect)(() => {
+        const field = input.current;
+        if (!field)
+            return;
+        let frame = 0, previousWidth = field.clientWidth;
+        const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => (0, composer_1.resizeMessageComposer)(field)); };
+        const viewport = window.matchMedia(common_1.mobileLayoutQuery);
+        const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+            const width = field.clientWidth;
+            if (width !== previousWidth) {
+                previousWidth = width;
+                schedule();
+            }
+        });
+        if (field.parentElement)
+            observer?.observe(field.parentElement);
+        viewport.addEventListener('change', schedule);
+        window.addEventListener('resize', schedule);
+        return () => { cancelAnimationFrame(frame); observer?.disconnect(); viewport.removeEventListener('change', schedule); window.removeEventListener('resize', schedule); };
+    }, [room.id, recording]);
     const writable = room.kind !== 'channel' || room.owner === data.me.id, peer = (0, common_1.roomPerson)(data, room);
-    (0, react_1.useEffect)(() => { active.current = true; return () => { active.current = false; cancelRec.current = true; if (recorder.current?.state === 'recording')
-        recorder.current.stop(); stream.current?.getTracks().forEach(x => x.stop()); }; }, []);
+    const [outbox, setOutbox] = (0, react_1.useState)([]);
+    const sendingRef = (0, react_1.useRef)(false);
+    const displayItems = [...items, ...outbox.filter(p => !items.some(m => m.id === p.message.id)).map(p => p.message)];
+    const visiblePhotos = displayItems.filter(m => !m.deleted && m.file?.type.startsWith('image/')).map(m => ({ id: m.file.id, file: m.file, sender: data.people.find(p => p.id === m.sender)?.name || '', created: m.created }));
+    (0, react_1.useEffect)(() => { setOutbox(prev => { const next = prev.filter(p => !items.some(m => m.id === p.message.id)); return next.length === prev.length ? prev : next; }); }, [items, outbox]);
+    // Keep the viewport at the last message until the user deliberately scrolls up.
+    // Images, video metadata, keyboard opening and orientation changes can all
+    // change layout *after* the messages have first been rendered.
+    function snapToLatest() {
+        const scroller = list.current;
+        if (!scroller)
+            return;
+        scroller.scrollTop = scroller.scrollHeight;
+        near.current = true;
+        setShowJump(false);
+    }
+    (0, react_1.useLayoutEffect)(() => {
+        const scroller = list.current;
+        if (!historyReady || !scroller)
+            return;
+        if (prepend.current) {
+            // Loading older messages must not move the message the user was reading.
+            const previous = prepend.current;
+            prepend.current = null;
+            scroller.scrollTop = previous.top + scroller.scrollHeight - previous.height;
+            return;
+        }
+        if (!positioned.current) {
+            positioned.current = true;
+            snapToLatest(); // before paint: no flash at the start of the chat
+        }
+        else if (near.current && !smoothJump.current) {
+            snapToLatest();
+        }
+    }, [historyReady, items, outbox, quote, recording, search]);
+    (0, react_1.useEffect)(() => {
+        const scroller = list.current, content = flow.current;
+        if (!historyReady || !scroller || !content)
+            return;
+        let frame = 0;
+        const keepPinned = () => {
+            if (!positioned.current || prepend.current || (!near.current && !smoothJump.current))
+                return;
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(() => {
+                if (prepend.current)
+                    return;
+                if (smoothJump.current) {
+                    // Retarget an in-flight animation if a late image changes the bottom.
+                    scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+                }
+                else if (near.current)
+                    snapToLatest();
+            });
+        };
+        const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(keepPinned);
+        // Observe the actual message content, not merely the scroll viewport.
+        observer?.observe(content);
+        observer?.observe(scroller);
+        const viewport = window.visualViewport;
+        viewport?.addEventListener('resize', keepPinned);
+        window.addEventListener('resize', keepPinned);
+        return () => {
+            cancelAnimationFrame(frame);
+            observer?.disconnect();
+            viewport?.removeEventListener('resize', keepPinned);
+            window.removeEventListener('resize', keepPinned);
+        };
+    }, [historyReady, room.id]);
+    function onTimelineScroll() {
+        const scroller = list.current;
+        if (!scroller || !positioned.current || prepend.current)
+            return;
+        const distance = Math.max(0, scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop);
+        if (smoothJump.current) {
+            // Native smooth scrolling emits intermediate scroll events far from bottom.
+            // They must not be interpreted as a manual scroll away from the latest.
+            if (distance <= 24) {
+                smoothJump.current = false;
+                near.current = true;
+                setShowJump(false);
+                window.dispatchEvent(new Event('sora-room-open'));
+            }
+            return;
+        }
+        const previouslyNear = near.current;
+        near.current = distance < 100;
+        setShowJump(distance > 140);
+        if (!previouslyNear && near.current)
+            window.dispatchEvent(new Event('sora-room-open'));
+    }
+    function jumpToLatest() {
+        const scroller = list.current;
+        if (!scroller)
+            return;
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        near.current = reduceMotion; // A smooth trip is not 'read at bottom' until arrival.
+        setShowJump(false);
+        smoothJump.current = !reduceMotion;
+        scroller.scrollTo({ top: scroller.scrollHeight, behavior: reduceMotion ? 'auto' : 'smooth' });
+        if (reduceMotion)
+            window.dispatchEvent(new Event('sora-room-open'));
+    }
+    (0, react_1.useEffect)(() => {
+        active.current = true;
+        return () => {
+            active.current = false;
+            ++voiceRequest.current; // Invalidate a pending microphone permission request.
+            cancelRec.current = true;
+            if (recorder.current && recorder.current.state !== 'inactive')
+                recorder.current.stop();
+            stream.current?.getTracks().forEach(x => x.stop());
+        };
+    }, []);
     (0, react_1.useEffect)(() => {
         let stopped = false;
         const request = ++loadId.current;
@@ -76496,6 +77216,7 @@ function Thread({ room, back, quoted }) {
             if (!stopped && request === loadId.current) {
                 setItems(rows);
                 setMore(page.more);
+                setHistoryReady(true);
             }
         }
         reload().catch(e => { if (!stopped)
@@ -76510,10 +77231,6 @@ function Thread({ room, back, quoted }) {
     (0, react_1.useEffect)(() => {
         if (!last || needle)
             return;
-        if (near.current && lastScroll.current !== last.id) {
-            bottom.current?.scrollIntoView({ block: 'end' });
-            lastScroll.current = last.id;
-        }
         const mark = () => { if (!document.hidden && (!(0, common_1.isMobile)() || !!list.current?.offsetWidth) && wasRead.current < last.seq && near.current) {
             wasRead.current = last.seq;
             (0, api_1.api)('/read', { room: room.id, through: last.seq }).catch(() => { wasRead.current = 0; });
@@ -76534,53 +77251,86 @@ function Thread({ room, back, quoted }) {
         window.addEventListener('sora-event', recv);
         return () => { clearTimeout(timer); window.removeEventListener('sora-event', recv); };
     }, [room.id]);
-    (0, react_1.useEffect)(() => { if (!recording)
-        return; const id = setInterval(() => setSeconds(s => s + 1), 1000); return () => clearInterval(id); }, [recording]);
-    (0, react_1.useEffect)(() => { if (seconds >= 120 && recorder.current?.state === 'recording')
-        recorder.current.stop(); }, [seconds]);
+    (0, react_1.useEffect)(() => {
+        if (voicePhase !== 'recording')
+            return;
+        const timer = setInterval(() => {
+            const millis = voiceElapsed.current + (voicePausedRef.current ? 0 : Math.max(0, performance.now() - voiceStartedAt.current));
+            setSeconds(Math.floor(millis / 1000));
+            if (millis >= 120000)
+                finish(false);
+        }, 200);
+        return () => clearInterval(timer);
+    }, [voicePhase]);
     async function older() {
         if (!items.length || busy)
             return;
         setBusy(true);
-        const h = list.current?.scrollHeight || 0, id = ++loadId.current;
+        const id = ++loadId.current;
         try {
             const p = await (0, api_1.api)('/messages?room=' + room.id + '&before=' + items[0].seq + (needle ? '&search=' + encodeURIComponent(needle) : ''));
             if (!active.current || id !== loadId.current)
                 return;
             oldest.current = p.items[0]?.seq || items[0].seq;
-            setItems(prev => [...p.items.filter((x) => !prev.some(y => y.id === x.id)), ...prev]);
+            const fresh = p.items.filter((x) => !items.some(y => y.id === x.id));
+            if (fresh.length) {
+                const scroller = list.current;
+                if (scroller)
+                    prepend.current = { top: scroller.scrollTop, height: scroller.scrollHeight };
+                setItems(prev => [...fresh.filter((x) => !prev.some(y => y.id === x.id)), ...prev]);
+            }
             setMore(p.more);
-            requestAnimationFrame(() => { if (list.current)
-                list.current.scrollTop += list.current.scrollHeight - h; });
         }
         finally {
             setBusy(false);
         }
     }
-    async function send(file, name = 'file') {
+    async function send(file, name = 'file', retry) {
+        if (file && sendingRef.current)
+            return;
         if (file && file.size > data.config.uploadBytes)
             throw Error('fileSize');
-        if (!file && !draft.trim())
+        const body = retry ? retry.text : draft.trim(), quoted = retry ? retry.originalQuote : quote;
+        if (!file && !body)
             return;
-        const sig = JSON.stringify([room.id, draft, quote?.id, file?.size, name]);
-        if (retryId.current?.signature !== sig)
-            retryId.current = { signature: sig, id: crypto.randomUUID() };
-        setBusy(true);
+        const client = retry?.client || crypto.randomUUID(), replyId = quoted?.id;
+        const optimistic = { id: 'local-' + client, seq: 0, room: room.id, sender: data.me.id,
+            body: file ? (file.type.startsWith('image/') ? '📷 ' : file.type.startsWith('video/') ? '🎬 ' : file.type.startsWith('audio/') ? '🎤 ' : '📎 ') + name : body,
+            created: Date.now(), system: false, deleted: false, edited: false, forwarded: false, starred: false,
+            file: null, quote: quoted ? { sender: quoted.sender, body: quoted.body, deleted: quoted.deleted, file: !!quoted.file } : null,
+            readBy: [], deliveredTo: [], reactions: [] };
+        if (file) {
+            sendingRef.current = true;
+            setBusy(true);
+        }
+        setOutbox(prev => [...prev.filter(p => p.client !== client), { client, message: optimistic, status: 'sending', text: body, originalQuote: quoted, file, name }]);
+        // Update the UI before the HTTP request (and any background push delivery) completes.
+        if (!retry) {
+            setDraft('');
+            setQuote(null);
+            setPop('');
+        }
+        near.current = true;
+        requestAnimationFrame(() => { if (list.current)
+            list.current.scrollTop = list.current.scrollHeight; input.current?.focus({ preventScroll: true }); });
         try {
-            await (0, api_1.api)('/messages', { room: room.id, body: draft.trim(), client: retryId.current.id, reply: quote?.id, file: file ? await (0, api_1.encodeFile)(file, name) : undefined });
-            retryId.current = null;
+            const response = await (0, api_1.api)('/messages', { room: room.id, body, client, reply: replyId, file: file ? await (0, api_1.encodeFile)(file, name) : undefined });
             if (active.current) {
-                setDraft('');
-                setQuote(null);
-                setPop('');
-                near.current = true;
-                await refresh();
-                input.current?.focus();
+                setOutbox(prev => prev.map(p => p.client === client ? { ...p, status: 'sent', message: { ...p.message, id: response.id } } : p));
+                refresh().catch(() => { });
             }
         }
-        finally {
+        catch (error) {
             if (active.current)
-                setBusy(false);
+                setOutbox(prev => prev.map(p => p.client === client ? { ...p, status: 'failed' } : p));
+            throw error;
+        }
+        finally {
+            if (file) {
+                sendingRef.current = false;
+                if (active.current)
+                    setBusy(false);
+            }
         }
     }
     function selectFile(accept, camera = false) { const f = uploadRef.current; if (!f)
@@ -76588,58 +77338,757 @@ function Thread({ room, back, quoted }) {
         f.setAttribute('capture', 'environment');
     else
         f.removeAttribute('capture'); setPop(''); f.click(); }
-    async function record() {
-        if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
-            throw Error('mediaAccess');
+    // A single, guarded recording session. Pointer capture stays on the microphone
+    // button while the user slides upwards to lock or sideways to cancel.
+    async function startVoice(initiallyLocked = false) {
+        if (voicePhaseRef.current !== 'idle' || busy || draft.trim())
+            return;
+        (0, voice_1.unlockVoiceFeedback)();
+        voicePhaseRef.current = 'requesting';
+        setVoicePhase('requesting');
+        voiceLockedRef.current = initiallyLocked;
+        setVoiceLocked(initiallyLocked);
+        voicePausedRef.current = false;
+        setVoicePaused(false);
+        setSeconds(0);
+        voiceElapsed.current = 0;
+        setPop('');
+        cancelRec.current = false;
+        const request = ++voiceRequest.current;
         let live;
         try {
-            live = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
+                throw Error('mediaAccess');
+            live = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+            if (!active.current || request !== voiceRequest.current || voicePhaseRef.current !== 'requesting') {
+                live.getTracks().forEach(track => track.stop());
+                return;
+            }
+            stream.current = live;
+            const mime = ['audio/webm;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus']
+                .find(m => MediaRecorder.isTypeSupported(m));
+            const chunks = [];
+            const instance = new MediaRecorder(live, mime ? { mimeType: mime } : {});
+            recorder.current = instance;
+            instance.ondataavailable = event => { if (event.data.size)
+                chunks.push(event.data); };
+            instance.onerror = () => { cancelRec.current = true; say((0, lang_1.t)('Recording failed')); if (instance.state !== 'inactive')
+                instance.stop(); };
+            instance.onstop = () => {
+                live.getTracks().forEach(track => track.stop());
+                if (stream.current === live)
+                    stream.current = null;
+                if (recorder.current === instance)
+                    recorder.current = null;
+                const shouldSend = active.current && !cancelRec.current && chunks.length > 0 && voiceElapsed.current >= 300;
+                // Remove codec parameters: the server's inline media MIME allowlist
+                // expects audio/webm, audio/mp4 or audio/ogg, not MIME parameters.
+                const fileType = (instance.mimeType || mime || 'audio/webm').split(';')[0];
+                const clip = shouldSend ? new Blob(chunks, { type: fileType }) : null;
+                const extension = fileType.includes('mp4') ? 'm4a' : fileType.includes('ogg') ? 'ogg' : 'webm';
+                if (active.current) {
+                    voicePhaseRef.current = 'idle';
+                    setVoicePhase('idle');
+                    voiceLockedRef.current = false;
+                    setVoiceLocked(false);
+                    voicePausedRef.current = false;
+                    setVoicePaused(false);
+                    setVoiceStream(null);
+                    setSeconds(0);
+                    if (clip && clip.size) {
+                        (0, voice_1.voiceFeedback)('finish');
+                        run(() => send(clip, 'voice-' + Date.now() + '.' + extension));
+                    }
+                    else if (!cancelRec.current && voiceElapsed.current < 300)
+                        say((0, lang_1.t)('Hold to record longer'));
+                }
+            };
+            instance.start(250);
+            live.getAudioTracks().forEach(track => { track.onended = () => { if (recorder.current === instance && instance.state !== 'inactive')
+                finish(true); }; });
+            voiceStartedAt.current = performance.now();
+            voicePhaseRef.current = 'recording';
+            setVoicePhase('recording');
+            setVoiceStream(live);
+            (0, voice_1.voiceFeedback)('start');
         }
-        catch {
-            throw Error('mediaAccess');
+        catch (error) {
+            if (!active.current || request !== voiceRequest.current)
+                return;
+            stream.current?.getTracks().forEach(track => track.stop());
+            stream.current = null;
+            voicePhaseRef.current = 'idle';
+            setVoicePhase('idle');
+            voiceLockedRef.current = false;
+            setVoiceLocked(false);
+            setVoiceStream(null);
+            say((0, api_1.errorText)(error instanceof Error ? error.message : 'mediaAccess'));
         }
-        if (!active.current) {
-            live.getTracks().forEach(t => t.stop());
+    }
+    function finish(cancel) {
+        if (voicePhaseRef.current === 'idle')
+            return;
+        cancelRec.current = cancel;
+        if (voicePhaseRef.current === 'requesting') {
+            // A late permission grant must never resurrect a discarded recording.
+            if (cancel) {
+                ++voiceRequest.current;
+                voicePhaseRef.current = 'idle';
+                setVoicePhase('idle');
+                setVoiceLocked(false);
+                voiceLockedRef.current = false;
+            }
+            else {
+                voiceLockedRef.current = true;
+                setVoiceLocked(true);
+            } // Permission UI held the gesture.
             return;
         }
-        stream.current = live;
-        cancelRec.current = false;
-        const mime = ['audio/webm', 'audio/mp4', 'audio/ogg'].find(m => MediaRecorder.isTypeSupported(m)), chunks = [];
-        const r = new MediaRecorder(live, mime ? { mimeType: mime } : {});
-        recorder.current = r;
-        r.ondataavailable = e => { if (e.data.size)
-            chunks.push(e.data); };
-        r.onstop = () => { live.getTracks().forEach(t => t.stop()); if (active.current) {
-            setRecording(false);
-            if (!cancelRec.current && chunks.length)
-                run(() => send(new Blob(chunks, { type: r.mimeType }), 'voice-' + Date.now() + '.' + (r.mimeType.includes('mp4') ? 'm4a' : r.mimeType.includes('ogg') ? 'ogg' : 'webm')));
-        } };
-        r.start();
-        setSeconds(0);
-        setRecording(true);
+        const instance = recorder.current;
+        if (!instance || instance.state === 'inactive')
+            return;
+        if (!voicePausedRef.current)
+            voiceElapsed.current += Math.max(0, performance.now() - voiceStartedAt.current);
+        instance.stop();
     }
-    function finish(cancel) { cancelRec.current = cancel; if (recorder.current?.state === 'recording')
-        recorder.current.stop(); }
+    function toggleVoicePause() {
+        const instance = recorder.current;
+        if (voicePhaseRef.current !== 'recording' || !voiceLockedRef.current || !instance)
+            return;
+        if (instance.state === 'recording') {
+            voiceElapsed.current += Math.max(0, performance.now() - voiceStartedAt.current);
+            instance.pause();
+            voicePausedRef.current = true;
+            setVoicePaused(true);
+        }
+        else if (instance.state === 'paused') {
+            instance.resume();
+            voiceStartedAt.current = performance.now();
+            voicePausedRef.current = false;
+            setVoicePaused(false);
+        }
+    }
+    function onVoicePointerDown(event) {
+        if (event.pointerType === 'mouse' && event.button !== 0)
+            return;
+        if (voicePhaseRef.current !== 'idle' || busy || draft.trim())
+            return;
+        event.preventDefault();
+        voiceGesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, at: performance.now(), locked: false, cancelled: false };
+        try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+        }
+        catch { }
+        void startVoice();
+    }
+    function onVoicePointerMove(event) {
+        const gesture = voiceGesture.current;
+        if (!gesture || gesture.id !== event.pointerId || gesture.locked || gesture.cancelled)
+            return;
+        const x = event.clientX - gesture.x, y = event.clientY - gesture.y;
+        if (y <= -68 && Math.abs(y) > Math.abs(x) * .8) {
+            gesture.locked = true;
+            voiceLockedRef.current = true;
+            setVoiceLocked(true);
+            (0, voice_1.voiceFeedback)('lock');
+            navigator.vibrate?.(16);
+        }
+        else if (x <= -92 && Math.abs(x) > Math.abs(y) * 1.1) {
+            gesture.cancelled = true;
+            finish(true);
+            navigator.vibrate?.(8);
+        }
+    }
+    function onVoicePointerUp(event) {
+        const gesture = voiceGesture.current;
+        if (!gesture || gesture.id !== event.pointerId)
+            return;
+        voiceGesture.current = null;
+        if (gesture.locked || gesture.cancelled)
+            return;
+        // Brief taps and first-time permission requests enter locked mode rather
+        // than sending a zero-length or silently empty clip.
+        if (performance.now() - gesture.at < 350 || voicePhaseRef.current === 'requesting') {
+            voiceLockedRef.current = true;
+            setVoiceLocked(true);
+            return;
+        }
+        finish(false);
+    }
+    function onVoicePointerCancel(event) {
+        const gesture = voiceGesture.current;
+        if (!gesture || gesture.id !== event.pointerId)
+            return;
+        voiceGesture.current = null;
+        if (!gesture.locked && !voiceLockedRef.current)
+            finish(true);
+    }
     let prev = '';
-    return (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("header", { className: "thread-head", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.ChevronLeft, label: "Back", className: "mobile-back", action: back }), (0, jsx_runtime_1.jsxs)("button", { className: "peer-info", onClick: () => dialog({ kind: 'info', id: room.id }), children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: room, small: true }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: (0, common_1.roomName)(data, room) }), (0, jsx_runtime_1.jsx)("small", { children: typing ? (0, lang_1.t)('Typing…') : room.kind === 'group' ? (0, lang_1.count)(room.members.length) + ' ' + (0, lang_1.t)('Members') : room.kind === 'channel' ? (0, lang_1.t)('Channels') : room.kind === 'saved' ? (0, lang_1.t)('Message yourself') : peer?.online ? (0, lang_1.t)('Online') : peer?.about || ('@' + (peer?.username || '')) })] })] }), (0, jsx_runtime_1.jsxs)("div", { className: "thread-tools", children: [(room.kind === 'direct' || room.kind === 'group') && (0, jsx_runtime_1.jsxs)("span", { className: "call-pair", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Video, label: "Video call", disabled: !connected, action: () => startCall(room.id, true) }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Phone, label: "Voice call", disabled: !connected, action: () => startCall(room.id, false) })] }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Search, label: "Search messages", className: "desktop-only", action: () => { setSearch(!search); setNeedle(''); } }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Ellipsis, label: "More", className: "thread-dots", action: () => dialog({ kind: 'room-menu', id: room.id }) })] })] }), search && (0, jsx_runtime_1.jsxs)("div", { className: "thread-search", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Search, { size: 16 }), (0, jsx_runtime_1.jsx)("input", { autoFocus: true, "aria-label": (0, lang_1.t)('Search messages'), placeholder: (0, lang_1.t)('Search messages'), value: needle, onChange: e => { oldest.current = 0; setNeedle(e.target.value); } }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.X, label: "Close", action: () => { setSearch(false); setNeedle(''); } })] }), (0, jsx_runtime_1.jsxs)("div", { className: "timeline", ref: list, onScroll: () => { const l = list.current; if (l) {
-                    const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 110, justReached = atEnd && !near.current;
-                    near.current = atEnd;
-                    if (justReached)
-                        window.dispatchEvent(new Event('sora-room-open'));
-                } }, children: [more && (0, jsx_runtime_1.jsx)("button", { className: "older", disabled: busy, onClick: () => run(older), children: (0, lang_1.t)('Load earlier messages') }), !items.length && (0, jsx_runtime_1.jsx)("div", { className: "timeline-empty", children: (0, jsx_runtime_1.jsx)("span", { children: (0, lang_1.t)(needle ? 'No results' : 'Send the first message.') }) }), items.map(m => { const date = (0, lang_1.day)(m.created), show = prev !== date; prev = date; return (0, jsx_runtime_1.jsxs)(react_1.default.Fragment, { children: [show && (0, jsx_runtime_1.jsx)("div", { className: "date-pill", children: date }), (0, jsx_runtime_1.jsx)(Bubble, { m: m, group: room.kind === 'group', open: () => { if (!m.deleted)
-                                    dialog({ kind: 'message', message: m }); } })] }, m.id); }), (0, jsx_runtime_1.jsx)("div", { ref: bottom })] }), writable ? (0, jsx_runtime_1.jsxs)("div", { className: "compose-area", children: [(0, jsx_runtime_1.jsx)("input", { type: "file", ref: uploadRef, hidden: true, onChange: e => { const f = e.target.files?.[0]; e.target.value = ''; if (f)
-                            run(() => send(f, f.name)); } }), quote && (0, jsx_runtime_1.jsxs)("div", { className: "reply-bar", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Reply, { size: 18 }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: data.people.find(p => p.id === quote.sender)?.name }), (0, jsx_runtime_1.jsx)("small", { children: (0, exports.messageLabel)(quote) })] }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.X, label: "Cancel", action: () => setQuote(null) })] }), pop && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("button", { className: "menu-catcher", onClick: () => setPop(''), "aria-label": (0, lang_1.t)('Close') }), (0, jsx_runtime_1.jsx)("div", { className: 'compose-pop ' + (pop === 'emoji' ? 'emoji-grid' : 'menu'), children: pop === 'emoji' ? [...exports.reactionSet, '😊', '👋', '✨', '🎂', '☕', '🌿', '⭐', '🚀'].map(e => (0, jsx_runtime_1.jsx)("button", { onClick: () => { setDraft(s => s + e); setPop(''); input.current?.focus(); }, children: e }, e)) : (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("button", { onClick: () => selectFile('image/*,video/*'), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Image, {}), (0, lang_1.t)('Photo or video')] }), (0, jsx_runtime_1.jsxs)("button", { onClick: () => selectFile('*/*'), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.FileText, {}), (0, lang_1.t)('Document')] }), (0, jsx_runtime_1.jsxs)("button", { onClick: () => selectFile('image/*', true), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Camera, {}), (0, lang_1.t)('Camera')] })] }) })] }), (0, jsx_runtime_1.jsx)("div", { className: "composer", children: recording ? (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("button", { className: "danger text-button", onClick: () => finish(true), children: (0, lang_1.t)('Cancel') }), (0, jsx_runtime_1.jsxs)("span", { className: "recording", children: ["\u25CF ", (0, lang_1.t)('Recording'), " \u00B7 ", (0, lang_1.count)(seconds), "s"] }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Send, label: "Finish recording", className: "send", action: () => finish(false) })] }) : (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Plus, label: "Attach", disabled: busy, action: () => setPop(pop === 'attach' ? '' : 'attach') }), (0, jsx_runtime_1.jsxs)("div", { className: "compose-input", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Smile, label: "Emoji", action: () => setPop(pop === 'emoji' ? '' : 'emoji') }), (0, jsx_runtime_1.jsx)("textarea", { rows: 1, maxLength: 8000, ref: input, "aria-label": (0, lang_1.t)('Type a message'), placeholder: (0, lang_1.t)('Type a message'), value: draft, onChange: e => { setDraft(e.target.value); if (Date.now() - lastType.current > 1800) {
-                                                lastType.current = Date.now();
-                                                (0, api_1.api)('/typing', { room: room.id }).catch(() => { });
-                                            } }, onKeyDown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !(0, common_1.isMobile)()) {
-                                                e.preventDefault();
-                                                if (!busy)
-                                                    run(() => send());
-                                            } } })] }), !draft && (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Camera, label: "Camera", className: "mobile-camera", action: () => selectFile('image/*', true) }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: draft.trim() ? lucide_react_1.Send : lucide_react_1.Mic, label: draft.trim() ? 'Send' : 'Record voice', className: 'send ' + (draft ? 'has-draft' : ''), disabled: busy, action: () => run(() => draft.trim() ? send() : record()) })] }) })] }) : (0, jsx_runtime_1.jsx)("div", { className: "channel-footer", children: (0, lang_1.t)('Only the channel owner can post.') })] });
+    '';
+    return (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("header", { className: "thread-head", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.ChevronLeft, label: "Back", className: "mobile-back", action: back }), (0, jsx_runtime_1.jsxs)("div", { className: "peer-info", children: [(0, jsx_runtime_1.jsx)("button", { type: "button", className: "peer-avatar-button", "aria-label": (0, lang_1.t)('Profile photo'), onClick: () => { if (peer?.avatar)
+                                    dialog({ kind: 'avatar', id: peer.id, mode: peer.name, room: room.id });
+                                else
+                                    dialog({ kind: 'info', id: room.id }); }, children: (0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: room, small: true }) }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: "peer-name-button", onClick: () => dialog({ kind: 'info', id: room.id }), children: (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: (0, common_1.roomName)(data, room) }), (0, jsx_runtime_1.jsx)("small", { children: typing ? (0, lang_1.t)('Typing…') : room.kind === 'group' ? (0, lang_1.count)(room.members.length) + ' ' + (0, lang_1.t)('Members') : room.kind === 'channel' ? (0, lang_1.t)('Channels') : room.kind === 'saved' ? (0, lang_1.t)('Message yourself') : (0, presence_1.presenceText)(peer, presenceNow) })] }) })] }), (0, jsx_runtime_1.jsxs)("div", { className: "thread-tools", children: [(room.kind === 'direct' || room.kind === 'group') && (0, jsx_runtime_1.jsxs)("span", { className: "call-pair", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Video, label: "Video call", disabled: !connected, action: () => startCall(room.id, true) }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Phone, label: "Voice call", disabled: !connected, action: () => startCall(room.id, false) })] }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Search, label: "Search messages", className: "desktop-only", action: () => { setSearch(!search); setNeedle(''); } }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Ellipsis, label: "More", className: "thread-dots", action: () => dialog({ kind: 'room-menu', id: room.id }) })] })] }), search && (0, jsx_runtime_1.jsxs)("div", { className: "thread-search", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Search, { size: 16 }), (0, jsx_runtime_1.jsx)("input", { autoFocus: true, "aria-label": (0, lang_1.t)('Search messages'), placeholder: (0, lang_1.t)('Search messages'), value: needle, onChange: e => { oldest.current = 0; setNeedle(e.target.value); } }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.X, label: "Close", action: () => { setSearch(false); setNeedle(''); } })] }), (0, jsx_runtime_1.jsxs)("div", { className: "timeline-area", children: [(0, jsx_runtime_1.jsx)("div", { className: "timeline", ref: list, onScroll: onTimelineScroll, onWheel: () => { smoothJump.current = false; }, onTouchStart: () => { smoothJump.current = false; }, onPointerDown: () => { smoothJump.current = false; }, children: (0, jsx_runtime_1.jsxs)("div", { className: "timeline-flow", ref: flow, children: [more && (0, jsx_runtime_1.jsx)("button", { className: "older", disabled: busy, onClick: () => run(older), children: (0, lang_1.t)('Load earlier messages') }), !items.length && (0, jsx_runtime_1.jsx)("div", { className: "timeline-empty", children: (0, jsx_runtime_1.jsx)("span", { children: (0, lang_1.t)(needle ? 'No results' : 'Send the first message.') }) }), displayItems.map(m => { const date = (0, lang_1.day)(m.created), show = prev !== date; prev = date; const outgoing = outbox.find(p => p.message.id === m.id); return (0, jsx_runtime_1.jsxs)(react_1.default.Fragment, { children: [show && (0, jsx_runtime_1.jsx)("div", { className: "date-pill", children: date }), (0, jsx_runtime_1.jsx)(Bubble, { m: m, group: room.kind === 'group', delivery: outgoing?.status, onPhotoOpen: setOpenedPhoto, open: () => { if (!outgoing && !m.deleted && !m.system)
+                                                dialog({ kind: 'message', message: m }); } }), outgoing && (0, jsx_runtime_1.jsx)("div", { className: 'outgoing-state ' + outgoing.status, role: "status", children: outgoing.status === 'sending' ? (0, lang_1.t)('Sending…') : outgoing.status === 'sent' ? (0, lang_1.t)('Sent') : (0, jsx_runtime_1.jsx)("button", { type: "button", onClick: () => { setOutbox(prev => prev.filter(p => p.client !== outgoing.client)); run(() => send(outgoing.file, outgoing.name, outgoing)); }, children: (0, lang_1.t)('Retry') }) })] }, m.id); }), (0, jsx_runtime_1.jsx)("div", { ref: bottom })] }) }), showJump && (0, jsx_runtime_1.jsx)("button", { type: "button", className: "scroll-to-latest", onClick: jumpToLatest, title: (0, lang_1.t)('Jump to latest message'), "aria-label": (0, lang_1.t)('Jump to latest message'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.ArrowDown, { size: 22, strokeWidth: 2 }) })] }), openedPhoto && (0, jsx_runtime_1.jsx)(PhotoViewer_1.PhotoViewer, { photos: visiblePhotos, initialId: openedPhoto, close: () => setOpenedPhoto(null) }), writable ? (0, jsx_runtime_1.jsxs)("div", { className: "compose-area", children: [(0, jsx_runtime_1.jsx)("input", { type: "file", ref: uploadRef, hidden: true, onChange: e => { const f = e.target.files?.[0]; e.target.value = ''; if (f)
+                            run(() => send(f, f.name)); } }), quote && (0, jsx_runtime_1.jsxs)("div", { className: "reply-bar", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Reply, { size: 18 }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: data.people.find(p => p.id === quote.sender)?.name }), (0, jsx_runtime_1.jsx)("small", { children: (0, exports.messageLabel)(quote) })] }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.X, label: "Cancel", action: () => setQuote(null) })] }), pop && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("button", { className: "menu-catcher", onClick: () => setPop(''), "aria-label": (0, lang_1.t)('Close') }), (0, jsx_runtime_1.jsx)("div", { className: 'compose-pop ' + (pop === 'emoji' ? 'emoji-grid' : 'menu'), children: pop === 'emoji' ? [...exports.reactionSet, '😊', '👋', '✨', '🎂', '☕', '🌿', '⭐', '🚀'].map(e => (0, jsx_runtime_1.jsx)("button", { onClick: () => { setDraft(s => s + e); setPop(''); input.current?.focus(); }, children: e }, e)) : (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("button", { onClick: () => selectFile('image/*,video/*'), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Image, {}), (0, lang_1.t)('Photo or video')] }), (0, jsx_runtime_1.jsxs)("button", { onClick: () => selectFile('*/*'), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.FileText, {}), (0, lang_1.t)('Document')] }), (0, jsx_runtime_1.jsxs)("button", { onClick: () => selectFile('image/*', true), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Camera, {}), (0, lang_1.t)('Camera')] })] }) })] }), (0, jsx_runtime_1.jsxs)("div", { className: 'composer' + (recording ? ' voice-active' : '') + (voiceLocked ? ' voice-is-locked' : ''), children: [!recording && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Plus, label: "Attach", disabled: busy, action: () => setPop(pop === 'attach' ? '' : 'attach') }), (0, jsx_runtime_1.jsxs)("div", { className: "compose-input", children: [(0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Smile, label: "Emoji", action: () => setPop(pop === 'emoji' ? '' : 'emoji') }), (0, jsx_runtime_1.jsx)("textarea", { rows: 1, dir: "auto", maxLength: 8000, ref: input, "aria-label": (0, lang_1.t)('Type a message'), placeholder: (0, lang_1.t)('Type a message'), value: draft, onChange: e => { setDraft(e.target.value); if (Date.now() - lastType.current > 1800) {
+                                                    lastType.current = Date.now();
+                                                    (0, api_1.api)('/typing', { room: room.id }).catch(() => { });
+                                                } }, onKeyDown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !(0, common_1.isMobile)()) {
+                                                    e.preventDefault();
+                                                    if (!busy)
+                                                        run(() => send());
+                                                } } })] }), !draft && (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Camera, label: "Camera", className: "mobile-camera", action: () => selectFile('image/*', true) })] }), recording && (0, jsx_runtime_1.jsxs)("div", { className: "voice-recording-panel", role: "status", "aria-live": "off", children: [(0, jsx_runtime_1.jsx)("button", { type: "button", className: "voice-discard", onClick: () => finish(true), "aria-label": (0, lang_1.t)('Delete recording'), title: (0, lang_1.t)('Delete recording'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Trash2, { size: 20 }) }), (0, jsx_runtime_1.jsxs)("span", { className: "voice-recording-time", children: [(0, jsx_runtime_1.jsx)("i", { className: voicePaused ? 'voice-dot paused' : 'voice-dot' }), String(Math.floor(seconds / 60)).padStart(2, '0'), ":", String(seconds % 60).padStart(2, '0')] }), voicePhase === 'requesting' ? (0, jsx_runtime_1.jsx)("span", { className: "voice-waiting", children: (0, lang_1.t)('Microphone access…') }) : (0, jsx_runtime_1.jsx)(voice_1.LiveVoiceWaveform, { stream: voiceStream, paused: voicePaused }), !voiceLocked ? (0, jsx_runtime_1.jsxs)("span", { className: "voice-slide-cancel", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.ChevronLeft, { size: 17 }), (0, lang_1.t)('Slide to cancel')] }) : (0, jsx_runtime_1.jsx)("button", { type: "button", className: "voice-pause", onClick: toggleVoicePause, "aria-label": (0, lang_1.t)(voicePaused ? 'Resume recording' : 'Pause recording'), title: (0, lang_1.t)(voicePaused ? 'Resume recording' : 'Pause recording'), children: voicePaused ? (0, jsx_runtime_1.jsx)(lucide_react_1.Play, { size: 19, fill: "currentColor" }) : (0, jsx_runtime_1.jsx)(lucide_react_1.Pause, { size: 19, fill: "currentColor" }) })] }), !recording && draft.trim() && (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Send, label: "Send", className: "send has-draft", disabled: busy, action: () => run(() => send()) }), recording && voiceLocked && (0, jsx_runtime_1.jsx)("button", { type: "button", className: "icon send voice-submit", onClick: () => finish(false), "aria-label": (0, lang_1.t)('Finish recording'), title: (0, lang_1.t)('Finish recording'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Send, { size: 20 }) }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: 'icon send voice-mic' + (recording ? ' is-live' : '') + (voiceLocked ? ' is-hidden' : ''), disabled: busy && !recording || !!draft.trim(), onPointerDown: onVoicePointerDown, onPointerMove: onVoicePointerMove, onPointerUp: onVoicePointerUp, onPointerCancel: onVoicePointerCancel, onContextMenu: e => e.preventDefault(), onClick: event => { if (event.detail !== 0)
+                                    return; if (voicePhaseRef.current === 'idle')
+                                    void startVoice(true);
+                                else if (voiceLockedRef.current)
+                                    finish(false); }, "aria-label": (0, lang_1.t)('Hold to record, slide up to lock'), title: (0, lang_1.t)('Hold to record, slide up to lock'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Mic, { size: 21 }) }), recording && !voiceLocked && (0, jsx_runtime_1.jsxs)("div", { className: "voice-lock-guide", "aria-hidden": "true", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.LockKeyhole, { size: 19 }), (0, jsx_runtime_1.jsx)(lucide_react_1.ArrowUp, { size: 16 })] })] })] }) : (0, jsx_runtime_1.jsx)("div", { className: "channel-footer", children: (0, lang_1.t)('Only the channel owner can post.') })] });
 }
 
 },
-25:function(module,exports,__require){
+28:function(module,exports,__require){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.resizeMessageComposer = resizeMessageComposer;
+/** Auto-size a chat draft by rendered (including wrapped) lines, not newline count.
+ * CSS sets a 7-line cap for desktop and a 5-line cap for the mobile layout.
+ * This function reads the actual computed cap so CSS and JS cannot disagree.
+ */
+function resizeMessageComposer(field) {
+    const css = getComputedStyle(field);
+    const maxHeight = parseFloat(css.maxHeight);
+    const border = (parseFloat(css.borderTopWidth) || 0) + (parseFloat(css.borderBottomWidth) || 0);
+    const previousScrollTop = field.scrollTop;
+    // Remove the previous inline height before reading the intrinsic content height.
+    // scrollHeight also accounts for soft-wrapped lines and manual line breaks.
+    field.style.overflowY = 'hidden';
+    field.style.height = 'auto';
+    const contentHeight = field.scrollHeight + border;
+    const capped = Number.isFinite(maxHeight) ? Math.min(contentHeight, maxHeight) : contentHeight;
+    field.style.height = Math.ceil(capped) + 'px';
+    field.style.overflowY = contentHeight > maxHeight + 0.5 ? 'auto' : 'hidden';
+    // Preserve scroll position when reflowing long drafts. The browser will scroll
+    // the caret into view as the user types past the maximum number of lines.
+    if (contentHeight > maxHeight)
+        field.scrollTop = previousScrollTop;
+}
+
+},
+29:function(module,exports,__require){
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.VoicePlayer = VoicePlayer;
+exports.LiveVoiceWaveform = LiveVoiceWaveform;
+exports.unlockVoiceFeedback = unlockVoiceFeedback;
+exports.voiceFeedback = voiceFeedback;
+const jsx_runtime_1 = __require(1);
+const react_1 = __importStar(__require(4));
+const lucide_react_1 = __require(16);
+const lang_1 = __require(17);
+// Browser-native HTMLAudioElement handles streaming/range requests and decoding.
+// This UI deliberately does not convert the playback stream to base64 or buffer
+// the complete clip before allowing Play.
+const BARS = 39;
+const waveformCache = new Map();
+const fallback = (key) => {
+    let seed = 2166136261;
+    for (const char of key)
+        seed = Math.imul(seed ^ char.charCodeAt(0), 16777619) >>> 0;
+    return Array.from({ length: BARS }, (_, i) => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return Math.max(.16, Math.min(.95, .18 + (seed / 4294967296) * .57 + Math.sin(i * .65) * .11));
+    });
+};
+function amplitudes(buffer) {
+    const samples = buffer.getChannelData(0), stride = Math.max(1, Math.floor(samples.length / BARS));
+    const peaks = Array.from({ length: BARS }, (_, bar) => {
+        const begin = bar * stride, end = Math.min(samples.length, (bar + 1) * stride);
+        let peak = 0;
+        // Sample at most 180 values in each bucket, keeping analysis inexpensive.
+        for (let i = begin; i < end; i += Math.max(1, Math.ceil((end - begin) / 180)))
+            peak = Math.max(peak, Math.abs(samples[i]));
+        return peak;
+    });
+    const max = Math.max(.02, ...peaks);
+    return peaks.map(value => Math.max(.13, Math.min(1, Math.sqrt(value / max))));
+}
+function displayTime(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0)
+        return '0:00';
+    const s = Math.floor(seconds);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+function VoicePlayer({ file }) {
+    const url = '/api/files/' + encodeURIComponent(file.id);
+    const audio = (0, react_1.useRef)(null);
+    const playerToken = (0, react_1.useRef)(Symbol('voice-player'));
+    const [playing, setPlaying] = (0, react_1.useState)(false), [loading, setLoading] = (0, react_1.useState)(false);
+    const [duration, setDuration] = (0, react_1.useState)(0), [position, setPosition] = (0, react_1.useState)(0);
+    const [speed, setSpeed] = (0, react_1.useState)(1), [error, setError] = (0, react_1.useState)(false);
+    const [bars, setBars] = (0, react_1.useState)(() => waveformCache.get(file.id) || fallback(file.id));
+    const [analyze, setAnalyze] = (0, react_1.useState)(false);
+    const source = (0, react_1.useRef)(null);
+    const seekRef = (0, react_1.useRef)(false);
+    // Decode actual amplitudes only *after the first Play*, never on timeline load.
+    // A chat with dozens of voice messages must not fetch whole recordings just
+    // to draw preview bars. Playback remains native and starts independently.
+    (0, react_1.useEffect)(() => {
+        const node = source.current;
+        if (!analyze || !node || waveformCache.has(file.id) || file.size > 2_000_000 || typeof IntersectionObserver === 'undefined')
+            return;
+        const controller = new AbortController();
+        let context = null, disposed = false;
+        const observer = new IntersectionObserver(entries => {
+            if (!entries.some(x => x.isIntersecting))
+                return;
+            observer.disconnect();
+            const task = async () => {
+                try {
+                    const response = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
+                    if (!response.ok || disposed)
+                        return;
+                    const bytes = await response.arrayBuffer();
+                    if (disposed || typeof window.AudioContext === 'undefined')
+                        return;
+                    context = new AudioContext();
+                    const decoded = await context.decodeAudioData(bytes);
+                    if (disposed)
+                        return;
+                    const result = amplitudes(decoded);
+                    waveformCache.set(file.id, result);
+                    // Bound retained waveform metadata in long-lived sessions.
+                    if (waveformCache.size > 180)
+                        waveformCache.delete(waveformCache.keys().next().value);
+                    setBars(result);
+                }
+                catch { /* MediaRecorder codecs vary: fallback waveform is safe. */ }
+                finally {
+                    context?.close().catch(() => { });
+                }
+            };
+            // Do not compete with first paint or the initial audio metadata request.
+            const id = setTimeout(() => { if (!disposed)
+                void task(); }, 650);
+            timeout = id;
+        }, { rootMargin: '40px' });
+        let timeout;
+        observer.observe(node);
+        return () => { disposed = true; observer.disconnect(); clearTimeout(timeout); controller.abort(); context?.close().catch(() => { }); };
+    }, [analyze, file.id, file.size, url]);
+    (0, react_1.useEffect)(() => {
+        const stopOthers = (event) => {
+            if (event.detail !== playerToken.current)
+                audio.current?.pause();
+        };
+        document.addEventListener('sorachat-voice-play', stopOthers);
+        return () => { document.removeEventListener('sorachat-voice-play', stopOthers); audio.current?.pause(); };
+    }, [file.id]);
+    async function toggle() {
+        const element = audio.current;
+        if (!element)
+            return;
+        if (!element.paused) {
+            element.pause();
+            return;
+        }
+        setError(false);
+        setLoading(true);
+        setAnalyze(true);
+        document.dispatchEvent(new CustomEvent('sorachat-voice-play', { detail: playerToken.current }));
+        try {
+            element.playbackRate = speed;
+            await element.play();
+        }
+        catch {
+            setError(true);
+            setPlaying(false);
+            setLoading(false);
+        }
+    }
+    function seek(value) {
+        const element = audio.current;
+        if (!element || !Number.isFinite(element.duration) || element.duration <= 0)
+            return;
+        element.currentTime = Math.max(0, Math.min(element.duration, value));
+        setPosition(element.currentTime);
+    }
+    function changeRate() {
+        const next = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
+        setSpeed(next);
+        if (audio.current)
+            audio.current.playbackRate = next;
+    }
+    const progress = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
+    return (0, jsx_runtime_1.jsxs)("div", { className: "voice-player", ref: source, dir: "ltr", children: [(0, jsx_runtime_1.jsx)("audio", { ref: audio, src: url, preload: "metadata", onLoadedMetadata: e => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0), onDurationChange: e => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0), onTimeUpdate: e => { if (!seekRef.current)
+                    setPosition(e.currentTarget.currentTime); }, onPlay: () => { setPlaying(true); setLoading(false); setError(false); }, onPlaying: () => setLoading(false), onWaiting: () => setLoading(true), onPause: () => { setPlaying(false); setLoading(false); }, onEnded: () => { setPlaying(false); setPosition(0); if (audio.current)
+                    audio.current.currentTime = 0; }, onError: () => { setError(true); setLoading(false); setPlaying(false); } }), (0, jsx_runtime_1.jsx)("button", { className: "voice-play", type: "button", onClick: toggle, "aria-label": (0, lang_1.t)(playing ? 'Pause voice message' : 'Play voice message'), title: (0, lang_1.t)(playing ? 'Pause voice message' : 'Play voice message'), children: loading ? (0, jsx_runtime_1.jsx)("span", { className: "voice-buffering" }) : playing ? (0, jsx_runtime_1.jsx)(lucide_react_1.Pause, { size: 20, fill: "currentColor" }) : (0, jsx_runtime_1.jsx)(lucide_react_1.Play, { size: 20, fill: "currentColor" }) }), (0, jsx_runtime_1.jsxs)("div", { className: "voice-content", children: [(0, jsx_runtime_1.jsxs)("div", { className: "voice-waveform", style: { '--voice-progress': `${progress * 100}%` }, children: [(0, jsx_runtime_1.jsx)("div", { className: "voice-bars", "aria-hidden": "true", children: bars.map((height, i) => (0, jsx_runtime_1.jsx)("i", { style: { height: `${Math.round(4 + height * 24)}px`, background: i / BARS <= progress ? 'var(--accent)' : 'var(--muted)' } }, i)) }), (0, jsx_runtime_1.jsx)("input", { "aria-label": (0, lang_1.t)('Seek voice message'), type: "range", min: 0, max: Math.max(duration, .001), step: "0.01", value: Math.min(position, Math.max(duration, .001)), onPointerDown: () => { seekRef.current = true; }, onPointerUp: () => { seekRef.current = false; }, onChange: e => seek(Number(e.target.value)), disabled: !duration })] }), (0, jsx_runtime_1.jsxs)("div", { className: "voice-meta", children: [(0, jsx_runtime_1.jsx)("time", { children: displayTime(playing || position > 0 ? position : duration) }), (0, jsx_runtime_1.jsx)("span", { className: "voice-meta-caption", children: error ? (0, lang_1.t)('Audio unavailable') : (0, lang_1.t)('Voice message') }), (0, jsx_runtime_1.jsxs)("button", { type: "button", className: "voice-speed", onClick: changeRate, "aria-label": (0, lang_1.t)('Playback speed'), title: (0, lang_1.t)('Playback speed'), children: [speed, "\u00D7"] })] })] })] });
+}
+function LiveVoiceWaveform({ stream, paused }) {
+    const canvas = (0, react_1.useRef)(null);
+    (0, react_1.useEffect)(() => {
+        if (!stream || !canvas.current)
+            return;
+        const node = canvas.current;
+        const AudioCtx = window.AudioContext;
+        if (!AudioCtx)
+            return;
+        const context = new AudioCtx();
+        const input = context.createMediaStreamSource(stream), analyser = context.createAnalyser();
+        analyser.fftSize = 1024;
+        input.connect(analyser);
+        const data = new Uint8Array(analyser.fftSize);
+        const ctx = node.getContext('2d');
+        let frame = 0, lastPaint = 0, ended = false;
+        const draw = (now) => {
+            if (ended)
+                return;
+            frame = requestAnimationFrame(draw);
+            if (now - lastPaint < 50 || !ctx)
+                return;
+            lastPaint = now;
+            const width = node.clientWidth, height = node.clientHeight;
+            if (!width || !height)
+                return;
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            if (node.width !== Math.round(width * dpr) || node.height !== Math.round(height * dpr)) {
+                node.width = Math.round(width * dpr);
+                node.height = Math.round(height * dpr);
+            }
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, width, height);
+            if (!paused)
+                analyser.getByteTimeDomainData(data);
+            ctx.fillStyle = getComputedStyle(node).color;
+            const count = 38, step = width / count;
+            for (let i = 0; i < count; i++) {
+                let peak = 0;
+                const start = Math.floor(i * data.length / count), end = Math.floor((i + 1) * data.length / count);
+                for (let j = start; j < end; j += 3)
+                    peak = Math.max(peak, Math.abs(data[j] - 128) / 128);
+                const bar = Math.max(3, Math.min(height - 3, 3 + (paused ? 0 : peak) * height * 2.7));
+                ctx.beginPath();
+                ctx.roundRect(i * step + 1, (height - bar) / 2, Math.max(2, step - 3), bar, 2);
+                ctx.fill();
+            }
+        };
+        frame = requestAnimationFrame(draw);
+        return () => { ended = true; cancelAnimationFrame(frame); input.disconnect(); analyser.disconnect(); context.close().catch(() => { }); };
+    }, [stream, paused]);
+    return (0, jsx_runtime_1.jsx)("canvas", { className: "voice-live-wave", ref: canvas, "aria-hidden": "true" });
+}
+// Original, very short UI feedback clicks (not a recording or a music sample).
+// Never let audio feedback interfere with recording or sending a message.
+let feedbackContext = null;
+function unlockVoiceFeedback() {
+    try {
+        feedbackContext ??= new AudioContext();
+        if (feedbackContext.state === 'suspended')
+            void feedbackContext.resume().catch(() => { });
+    }
+    catch { }
+}
+function voiceFeedback(kind) {
+    try {
+        const context = feedbackContext;
+        if (!context || context.state !== 'running')
+            return;
+        const at = context.currentTime + .006;
+        const osc = context.createOscillator(), gain = context.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(kind === 'finish' ? 620 : kind === 'lock' ? 950 : 880, at);
+        osc.frequency.exponentialRampToValueAtTime(kind === 'finish' ? 410 : 670, at + .075);
+        gain.gain.setValueAtTime(.0001, at);
+        gain.gain.exponentialRampToValueAtTime(.065, at + .008);
+        gain.gain.exponentialRampToValueAtTime(.0001, at + .09);
+        osc.connect(gain);
+        gain.connect(context.destination);
+        osc.start(at);
+        osc.stop(at + .095);
+        osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+    }
+    catch { }
+}
+
+},
+30:function(module,exports,__require){
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.PhotoViewer = PhotoViewer;
+const jsx_runtime_1 = __require(1);
+const react_1 = __importStar(__require(4));
+const react_dom_1 = __require(12);
+const lucide_react_1 = __require(16);
+const lang_1 = __require(17);
+const MIN_ZOOM = 1, MAX_ZOOM = 5;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function PhotoViewer({ photos, initialId, close }) {
+    const [selected, setSelected] = (0, react_1.useState)(initialId);
+    const index = Math.max(0, photos.findIndex(item => item.id === selected));
+    const photo = photos[index];
+    const [zoom, setZoom] = (0, react_1.useState)(1), [pan, setPan] = (0, react_1.useState)({ x: 0, y: 0 });
+    const [loading, setLoading] = (0, react_1.useState)(true), [failed, setFailed] = (0, react_1.useState)(false), [attempt, setAttempt] = (0, react_1.useState)(0);
+    const [interacting, setInteracting] = (0, react_1.useState)(false);
+    const stage = (0, react_1.useRef)(null), image = (0, react_1.useRef)(null), closeButton = (0, react_1.useRef)(null);
+    const liveZoom = (0, react_1.useRef)(1), livePan = (0, react_1.useRef)({ x: 0, y: 0 });
+    const pointers = (0, react_1.useRef)(new Map());
+    const start = (0, react_1.useRef)(null);
+    const lastTap = (0, react_1.useRef)(null);
+    const pinch = (0, react_1.useRef)(null);
+    const hadPinch = (0, react_1.useRef)(false), closeRef = (0, react_1.useRef)(close);
+    const moveRef = (0, react_1.useRef)(() => { });
+    closeRef.current = close;
+    const url = photo ? '/api/files/' + encodeURIComponent(photo.file.id) : '';
+    const source = url + (attempt ? '?retry=' + attempt : '');
+    function panWithinBounds(next, nextZoom) {
+        const area = stage.current, el = image.current;
+        if (!area || !el || nextZoom <= 1)
+            return { x: 0, y: 0 };
+        const maxX = Math.max(0, (el.clientWidth * nextZoom - area.clientWidth) / 2);
+        const maxY = Math.max(0, (el.clientHeight * nextZoom - area.clientHeight) / 2);
+        return { x: clamp(next.x, -maxX, maxX), y: clamp(next.y, -maxY, maxY) };
+    }
+    function updateView(nextZoom, nextPan = livePan.current) {
+        const z = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
+        const p = panWithinBounds(nextPan, z);
+        liveZoom.current = z;
+        livePan.current = p;
+        setZoom(z);
+        setPan(p);
+    }
+    function resetView() { updateView(1, { x: 0, y: 0 }); }
+    function move(delta) {
+        const next = index + delta;
+        if (next < 0 || next >= photos.length)
+            return;
+        pointers.current.clear();
+        pinch.current = null;
+        start.current = null;
+        lastTap.current = null;
+        setInteracting(false);
+        setSelected(photos[next].id);
+    }
+    moveRef.current = move;
+    (0, react_1.useEffect)(() => {
+        setLoading(true);
+        setFailed(false);
+        setAttempt(0);
+        resetView();
+    }, [selected]);
+    (0, react_1.useEffect)(() => { if (!photo)
+        closeRef.current(); }, [photo?.id]);
+    (0, react_1.useEffect)(() => {
+        const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const bodyOverflow = document.body.style.overflow;
+        const root = document.getElementById('root');
+        const wasInert = Boolean(root?.inert);
+        document.body.style.overflow = 'hidden';
+        if (root)
+            root.inert = true;
+        const raf = requestAnimationFrame(() => closeButton.current?.focus());
+        function onKey(e) {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                closeRef.current();
+                return;
+            }
+            if (e.key === 'Tab') {
+                const controls = Array.from(document.querySelectorAll('.sora-photo-viewer button:not(:disabled),.sora-photo-viewer a[href]')).filter(el => el.getClientRects().length > 0);
+                if (!controls.length)
+                    return;
+                const first = controls[0], last = controls[controls.length - 1];
+                if (e.shiftKey && document.activeElement === first) {
+                    e.preventDefault();
+                    last.focus();
+                }
+                else if (!e.shiftKey && document.activeElement === last) {
+                    e.preventDefault();
+                    first.focus();
+                }
+                return;
+            }
+            // Do not steal shortcuts when a different modal or editable control has focus.
+            if (e.altKey || e.metaKey || e.ctrlKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+                return;
+            if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                e.stopPropagation();
+                moveRef.current(1);
+            }
+            if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                e.stopPropagation();
+                moveRef.current(-1);
+            }
+            if (e.key === '+' || e.key === '=') {
+                e.preventDefault();
+                updateView(liveZoom.current + .5);
+            }
+            if (e.key === '-') {
+                e.preventDefault();
+                updateView(liveZoom.current - .5);
+            }
+            if (e.key === '0') {
+                e.preventDefault();
+                resetView();
+            }
+        }
+        function onResize() { resetView(); }
+        // Capture on window, before the existing chat/gallery modal's Escape handler.
+        window.addEventListener('keydown', onKey, true);
+        window.addEventListener('resize', onResize);
+        return () => {
+            cancelAnimationFrame(raf);
+            window.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('resize', onResize);
+            document.body.style.overflow = bodyOverflow;
+            if (root)
+                root.inert = wasInert;
+            previous?.focus();
+        };
+    }, []);
+    function pointerDown(e) {
+        if (e.pointerType === 'mouse' && e.button !== 0)
+            return;
+        const point = { x: e.clientX, y: e.clientY };
+        pointers.current.set(e.pointerId, point);
+        try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+        }
+        catch { }
+        setInteracting(true);
+        if (pointers.current.size === 1) {
+            start.current = { id: e.pointerId, point, time: performance.now(), type: e.pointerType };
+            hadPinch.current = false;
+        }
+        else if (pointers.current.size === 2) {
+            const [a, b] = Array.from(pointers.current.values());
+            pinch.current = { distance: Math.max(1, distance(a, b)), zoom: liveZoom.current };
+            hadPinch.current = true;
+            start.current = null;
+            lastTap.current = null;
+        }
+    }
+    function pointerMove(e) {
+        const prior = pointers.current.get(e.pointerId);
+        if (!prior)
+            return;
+        const point = { x: e.clientX, y: e.clientY };
+        pointers.current.set(e.pointerId, point);
+        if (pointers.current.size >= 2) {
+            const [a, b] = Array.from(pointers.current.values());
+            if (pinch.current)
+                updateView(pinch.current.zoom * distance(a, b) / pinch.current.distance);
+        }
+        else if (liveZoom.current > 1) {
+            updateView(liveZoom.current, { x: livePan.current.x + point.x - prior.x, y: livePan.current.y + point.y - prior.y });
+        }
+    }
+    function pointerEnd(e, cancelled = false) {
+        const first = start.current;
+        pointers.current.delete(e.pointerId);
+        if (pointers.current.size < 2)
+            pinch.current = null;
+        if (!pointers.current.size)
+            setInteracting(false);
+        if (cancelled || !first || first.id !== e.pointerId || hadPinch.current) {
+            if (!pointers.current.size) {
+                start.current = null;
+                hadPinch.current = false;
+            }
+            return;
+        }
+        start.current = null;
+        const end = { x: e.clientX, y: e.clientY };
+        const dx = end.x - first.point.x, dy = end.y - first.point.y;
+        if (liveZoom.current === 1 && Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+            move(dx < 0 ? 1 : -1);
+            lastTap.current = null;
+            return;
+        }
+        if (first.type === 'touch' && Math.hypot(dx, dy) < 16) {
+            const last = lastTap.current, now = performance.now();
+            if (last && now - last.time < 340 && distance(last.point, end) < 45) {
+                updateView(liveZoom.current > 1 ? 1 : 2.5, { x: 0, y: 0 });
+                lastTap.current = null;
+            }
+            else
+                lastTap.current = { time: now, point: end };
+        }
+    }
+    if (!photo)
+        return null;
+    return (0, react_dom_1.createPortal)((0, jsx_runtime_1.jsxs)("div", { className: "sora-photo-viewer", role: "dialog", "aria-modal": "true", "aria-label": (0, lang_1.t)('Photo viewer'), dir: "ltr", children: [(0, jsx_runtime_1.jsxs)("header", { className: "sora-photo-toolbar", children: [(0, jsx_runtime_1.jsx)("button", { type: "button", className: "sora-photo-close", ref: closeButton, onClick: close, "aria-label": (0, lang_1.t)('Close'), title: (0, lang_1.t)('Close'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.X, { size: 25 }) }), (0, jsx_runtime_1.jsxs)("div", { className: "sora-photo-details", dir: "auto", children: [(0, jsx_runtime_1.jsx)("strong", { children: photo.sender || (0, lang_1.t)('Photo') }), (0, jsx_runtime_1.jsxs)("small", { children: [photos.length > 1 ? `${index + 1} / ${photos.length}` : photo.created ? (0, lang_1.clock)(photo.created) : (0, lang_1.t)('Photo'), photo.created && photos.length > 1 ? ' · ' + (0, lang_1.clock)(photo.created) : ''] })] }), (0, jsx_runtime_1.jsxs)("div", { className: "sora-photo-toolbar-actions", children: [(0, jsx_runtime_1.jsx)("button", { type: "button", onClick: () => updateView(liveZoom.current - .5), disabled: zoom <= 1 || failed, "aria-label": (0, lang_1.t)('Zoom out'), title: (0, lang_1.t)('Zoom out'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Minus, { size: 20 }) }), (0, jsx_runtime_1.jsxs)("button", { type: "button", className: "sora-photo-zoom-label", onClick: resetView, title: (0, lang_1.t)('Reset zoom'), "aria-label": (0, lang_1.t)('Reset zoom'), children: [Math.round(zoom * 100), "%"] }), (0, jsx_runtime_1.jsx)("button", { type: "button", onClick: () => updateView(liveZoom.current + .5), disabled: zoom >= 5 || failed, "aria-label": (0, lang_1.t)('Zoom in'), title: (0, lang_1.t)('Zoom in'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Plus, { size: 20 }) }), (0, jsx_runtime_1.jsx)("a", { href: url, download: photo.file.name || 'photo', title: (0, lang_1.t)('Download'), "aria-label": (0, lang_1.t)('Download'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.ArrowDownToLine, { size: 21 }) })] })] }), (0, jsx_runtime_1.jsxs)("div", { ref: stage, className: 'sora-photo-stage' + (interacting ? ' is-interacting' : '') + (zoom > 1 ? ' is-zoomed' : ''), onPointerDown: pointerDown, onPointerMove: pointerMove, onPointerUp: e => pointerEnd(e), onPointerCancel: e => pointerEnd(e, true), onDoubleClick: () => updateView(liveZoom.current > 1 ? 1 : 2.5, { x: 0, y: 0 }), onWheel: e => { e.preventDefault(); updateView(liveZoom.current + (e.deltaY < 0 ? .3 : -.3)); }, children: [loading && !failed && (0, jsx_runtime_1.jsx)("div", { className: "sora-photo-loading", role: "status", "aria-label": (0, lang_1.t)('Loading photo'), children: (0, jsx_runtime_1.jsx)("span", {}) }), failed ? (0, jsx_runtime_1.jsxs)("div", { className: "sora-photo-error", role: "alert", children: [(0, jsx_runtime_1.jsx)("span", { children: (0, lang_1.t)('Could not load photo') }), (0, jsx_runtime_1.jsxs)("button", { type: "button", onClick: () => { setFailed(false); setLoading(true); setAttempt(n => n + 1); }, children: [(0, jsx_runtime_1.jsx)(lucide_react_1.RotateCcw, { size: 17 }), (0, lang_1.t)('Retry')] })] }) : (0, jsx_runtime_1.jsx)("img", { ref: image, src: source, alt: photo.file.name || (0, lang_1.t)('Photo'), draggable: false, onLoad: () => setLoading(false), onError: () => { setLoading(false); setFailed(true); }, style: { transform: `translate3d(${pan.x}px,${pan.y}px,0) scale(${zoom})`, visibility: loading ? 'hidden' : 'visible' } }, photo.file.id)] }), photos.length > 1 && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("button", { type: "button", className: "sora-photo-nav previous", onClick: () => move(-1), disabled: index === 0, "aria-label": (0, lang_1.t)('Previous photo'), title: (0, lang_1.t)('Previous photo'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.ChevronLeft, { size: 25 }) }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: "sora-photo-nav next", onClick: () => move(1), disabled: index === photos.length - 1, "aria-label": (0, lang_1.t)('Next photo'), title: (0, lang_1.t)('Next photo'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.ChevronRight, { size: 25 }) })] }), (0, jsx_runtime_1.jsxs)("footer", { className: "sora-photo-footer", "aria-hidden": "true", children: [(0, jsx_runtime_1.jsx)("span", { children: (0, lang_1.t)('Double tap or pinch to zoom') }), photos.length > 1 && (0, jsx_runtime_1.jsx)("span", { children: (0, lang_1.t)('Swipe to see more photos') })] })] }), document.body);
+}
+
+},
+31:function(module,exports,__require){
 "use strict";
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
@@ -76677,14 +78126,17 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Dialogs = Dialogs;
 const jsx_runtime_1 = __require(1);
+const StoryViewer_1 = __require(32);
+const api_1 = __require(19);
+const AvatarViewer_1 = __require(33);
 const react_1 = __importStar(__require(4));
 const lucide_react_1 = __require(16);
-const api_1 = __require(19);
+const api_2 = __require(19);
 const lang_1 = __require(17);
 const common_1 = __require(20);
-const sidebar_1 = __require(23);
-const thread_1 = __require(24);
-const account_1 = __require(26);
+const sidebar_1 = __require(24);
+const thread_1 = __require(27);
+const account_1 = __require(34);
 function Dialogs({ value: v }) {
     if (account_1.accountKinds.includes(v.kind))
         return (0, jsx_runtime_1.jsx)(account_1.AccountDialog, { v: v });
@@ -76692,10 +78144,13 @@ function Dialogs({ value: v }) {
         return (0, jsx_runtime_1.jsx)(Create, { v: v });
     if (['status-new', 'story'].includes(v.kind))
         return (0, jsx_runtime_1.jsx)(StatusDialog, { v: v });
+    if (v.kind === 'avatar')
+        return (0, jsx_runtime_1.jsx)(AvatarScreen, { v: v });
     if (['gallery', 'starred', 'chat-search'].includes(v.kind))
         return (0, jsx_runtime_1.jsx)(Gallery, { v: v });
     return (0, jsx_runtime_1.jsx)(Actions, { v: v });
 }
+function AvatarScreen({ v }) { const { dialog } = (0, common_1.useApp)(); return (0, jsx_runtime_1.jsx)(AvatarViewer_1.AvatarViewer, { person: v.id || '', name: v.mode || (0, lang_1.t)('Profile photo'), close: () => dialog(v.room ? { kind: 'info', id: v.room } : null) }); }
 function Create({ v }) {
     const { data, dialog, run, refresh, openRoom, startCall } = (0, common_1.useApp)(), [name, setName] = (0, react_1.useState)(''), [about, setAbout] = (0, react_1.useState)(''), [q, setQ] = (0, react_1.useState)(''), [ids, choose] = (0, react_1.useState)([]), [busy, setBusy] = (0, react_1.useState)(false);
     const operation = (0, react_1.useRef)(crypto.randomUUID());
@@ -76711,30 +78166,30 @@ function Create({ v }) {
         try {
             await run(async () => {
                 if (kind === 'group' || kind === 'channel') {
-                    const r = await (0, api_1.api)('/rooms', { kind, title: name, members: ids });
+                    const r = await (0, api_2.api)('/rooms', { kind, title: name, members: ids });
                     await refresh();
                     openRoom(r.id);
                 }
                 else if (kind === 'community' || kind === 'list') {
-                    await (0, api_1.api)(kind === 'list' ? '/lists' : '/communities', { title: name, about, rooms: ids });
+                    await (0, api_2.api)(kind === 'list' ? '/lists' : '/communities', { title: name, about, rooms: ids });
                     await refresh();
                     close();
                 }
                 else if (kind === 'add-member') {
                     for (const id of ids)
-                        await (0, api_1.api)('/rooms/' + v.id, { key: 'add', value: id });
+                        await (0, api_2.api)('/rooms/' + v.id, { key: 'add', value: id });
                     await refresh();
                     dialog({ kind: 'info', id: v.id });
                 }
                 else if (kind === 'rename') {
-                    await (0, api_1.api)('/rooms/' + v.id, { key: 'title', value: name });
+                    await (0, api_2.api)('/rooms/' + v.id, { key: 'title', value: name });
                     await refresh();
                     close();
                 }
                 else if (kind === 'broadcast') {
                     for (const id of ids) {
-                        const r = await (0, api_1.api)('/rooms', { kind: 'direct', members: [id] });
-                        await (0, api_1.api)('/messages', { room: r.id, body: name, client: operation.current + '-' + id });
+                        const r = await (0, api_2.api)('/rooms', { kind: 'direct', members: [id] });
+                        await (0, api_2.api)('/messages', { room: r.id, body: name, client: operation.current + '-' + id });
                     }
                     await refresh();
                     close();
@@ -76745,38 +78200,43 @@ function Create({ v }) {
             setBusy(false);
         }
     }
-    return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)(title), onClose: close, children: kind === 'directory' ? (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(sidebar_1.SearchBox, { value: q, change: setQ, label: "Search people" }), !v.mode && (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [(0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.UsersRound, label: (0, lang_1.t)('New group'), onClick: () => dialog({ kind: 'group' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.UsersRound, label: (0, lang_1.t)('New community'), onClick: () => dialog({ kind: 'community' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Radio, label: (0, lang_1.t)('New channel'), onClick: () => dialog({ kind: 'channel' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Send, label: (0, lang_1.t)('New broadcast'), onClick: () => dialog({ kind: 'broadcast' }) })] }), v.mode === 'call' && data.rooms.filter(r => r.kind === 'group').map(r => (0, jsx_runtime_1.jsxs)("button", { className: "person-row", onClick: () => { close(); startCall(r.id, false); }, children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: r.title }), (0, jsx_runtime_1.jsx)("small", { children: (0, lang_1.t)('Voice call') })] })] }, r.id)), (0, jsx_runtime_1.jsx)("h4", { children: (0, lang_1.t)('Members of your workspace') }), people.map(p => (0, jsx_runtime_1.jsxs)("button", { className: "person-row", onClick: () => run(async () => { const r = await (0, api_1.api)('/rooms', { kind: 'direct', members: [p.id] }); await refresh(); openRoom(r.id); if (v.mode === 'call')
+    return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)(title), onClose: close, children: kind === 'directory' ? (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(sidebar_1.SearchBox, { value: q, change: setQ, label: "Search people" }), !v.mode && (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [(0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.UsersRound, label: (0, lang_1.t)('New group'), onClick: () => dialog({ kind: 'group' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.UsersRound, label: (0, lang_1.t)('New community'), onClick: () => dialog({ kind: 'community' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Radio, label: (0, lang_1.t)('New channel'), onClick: () => dialog({ kind: 'channel' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Send, label: (0, lang_1.t)('New broadcast'), onClick: () => dialog({ kind: 'broadcast' }) })] }), v.mode === 'call' && data.rooms.filter(r => r.kind === 'group').map(r => (0, jsx_runtime_1.jsxs)("button", { className: "person-row", onClick: () => { close(); startCall(r.id, false); }, children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: r.title }), (0, jsx_runtime_1.jsx)("small", { children: (0, lang_1.t)('Voice call') })] })] }, r.id)), (0, jsx_runtime_1.jsx)("h4", { children: (0, lang_1.t)('Members of your workspace') }), people.map(p => (0, jsx_runtime_1.jsxs)("button", { className: "person-row", onClick: () => run(async () => { const r = await (0, api_2.api)('/rooms', { kind: 'direct', members: [p.id] }); await refresh(); openRoom(r.id); if (v.mode === 'call')
                         await startCall(r.id, false); if (v.mode === 'camera')
                         dialog({ kind: 'capture', id: r.id }); }), children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { p: p }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: p.name }), (0, jsx_runtime_1.jsx)("small", { children: p.about || '@' + p.username })] })] }, p.id)), !people.length && (0, jsx_runtime_1.jsx)(common_1.Empty, { title: "No results" })] }) : (0, jsx_runtime_1.jsxs)("form", { onSubmit: e => { e.preventDefault(); submit(); }, children: [kind !== 'add-member' && (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)(kind === 'broadcast' ? 'Type a message' : kind === 'group' ? 'Group name' : kind === 'channel' ? 'Channel name' : kind === 'community' ? 'Community name' : kind === 'list' ? 'List name' : 'Name'), (0, jsx_runtime_1.jsx)("input", { required: true, value: name, maxLength: kind === 'broadcast' ? 8000 : 70, onChange: e => setName(e.target.value) })] }), kind === 'community' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('About'), (0, jsx_runtime_1.jsx)("textarea", { value: about, onChange: e => setAbout(e.target.value), maxLength: 320 })] }), (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('Choose groups you manage.') })] }), ['group', 'add-member', 'broadcast'].includes(kind) && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(sidebar_1.SearchBox, { value: q, change: setQ, label: "Search people" }), people.map(p => (0, jsx_runtime_1.jsxs)("label", { className: "pick-row", children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { p: p, small: true }), (0, jsx_runtime_1.jsx)("span", { children: p.name }), (0, jsx_runtime_1.jsx)("input", { type: "checkbox", checked: ids.includes(p.id), onChange: () => toggle(p.id) })] }, p.id))] }), ['community', 'list'].includes(kind) && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [rooms.map(r => (0, jsx_runtime_1.jsxs)("label", { className: "pick-row", children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r, small: true }), (0, jsx_runtime_1.jsx)("span", { children: (0, common_1.roomName)(data, r) }), (0, jsx_runtime_1.jsx)("input", { type: "checkbox", checked: ids.includes(r.id), onChange: () => toggle(r.id) })] }, r.id)), !rooms.length && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(common_1.Empty, { icon: lucide_react_1.UsersRound, title: "No groups available" }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: "text-button", onClick: () => dialog({ kind: 'group' }), children: (0, lang_1.t)('New group') })] })] }), (0, jsx_runtime_1.jsx)("button", { className: "primary", disabled: busy || !ids.length && !['rename', 'channel'].includes(kind), children: (0, lang_1.t)(kind === 'rename' ? 'Save' : kind === 'add-member' ? 'Add' : kind === 'broadcast' ? 'Send' : 'Create') })] }) });
 }
 function StatusDialog({ v }) {
     const { data, dialog, refresh, run } = (0, common_1.useApp)(), close = () => dialog(null);
-    const [body, setBody] = (0, react_1.useState)(''), [color, setColor] = (0, react_1.useState)('teal'), [photo, setPhoto] = (0, react_1.useState)(), [busy, setBusy] = (0, react_1.useState)(false);
-    const picker = (0, react_1.useRef)(null), story = data.statuses.find(s => s.id === v.id);
-    (0, react_1.useEffect)(() => { if (v.kind === 'story' && story && story.author !== data.me.id && !story.seen)
-        (0, api_1.api)('/statuses/' + story.id, { action: 'view' }).catch(() => { }); }, [v.id]);
-    if (v.kind === 'story') {
-        if (!story)
-            return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Status'), onClose: close, children: (0, jsx_runtime_1.jsx)(common_1.Empty, { title: "No results" }) });
-        const p = data.people.find(x => x.id === story.author);
-        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: p?.name || (0, lang_1.t)('Status'), onClose: close, children: [(0, jsx_runtime_1.jsxs)("div", { className: 'status-canvas ' + story.color, children: [!!story.picture && (0, jsx_runtime_1.jsx)("img", { src: '/api/status-photo/' + story.id, alt: (0, lang_1.t)('Status photo') }), (0, jsx_runtime_1.jsx)("p", { dir: "auto", children: story.body })] }), (0, jsx_runtime_1.jsxs)("div", { className: "status-meta", children: [(0, lang_1.clock)(story.created), story.author === data.me.id && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("span", { children: [(0, lang_1.count)(story.views), " ", (0, lang_1.t)('Views')] }), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Trash2, label: "Delete", action: () => run(async () => { await (0, api_1.api)('/statuses/' + story.id, { action: 'delete' }); await refresh(); close(); }) })] })] })] });
-    }
+    const [body, setBody] = (0, react_1.useState)(''), [color, setColor] = (0, react_1.useState)('teal'), [photo, setPhoto] = (0, react_1.useState)(), [video, setVideo] = (0, react_1.useState)(), [videoUrl, setVideoUrl] = (0, react_1.useState)(''), [busy, setBusy] = (0, react_1.useState)(false);
+    const picker = (0, react_1.useRef)(null);
+    (0, react_1.useEffect)(() => () => { if (videoUrl)
+        URL.revokeObjectURL(videoUrl); }, [videoUrl]);
+    if (v.kind === 'story')
+        return (0, jsx_runtime_1.jsx)(StoryViewer_1.StoryViewer, { id: v.id || '', close: close });
     return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Add status'), onClose: close, children: (0, jsx_runtime_1.jsxs)("form", { onSubmit: e => { e.preventDefault(); if (busy)
-                return; setBusy(true); run(async () => { await (0, api_1.api)('/statuses', { body, color, photo }); await refresh(); close(); }).finally(() => setBusy(false)); }, children: [(0, jsx_runtime_1.jsxs)("div", { className: 'status-canvas ' + color, children: [photo && (0, jsx_runtime_1.jsx)("img", { src: 'data:image/jpeg;base64,' + photo.data, alt: "" }), (0, jsx_runtime_1.jsx)("textarea", { "aria-label": (0, lang_1.t)('Write a status'), placeholder: (0, lang_1.t)('Write a status'), maxLength: 650, value: body, onChange: e => setBody(e.target.value) })] }), (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('Status updates disappear after 24 hours.') }), (0, jsx_runtime_1.jsxs)("div", { className: "color-row", "aria-label": (0, lang_1.t)('Background color'), children: [['teal', 'violet', 'rose', 'forest', 'blue'].map((c, i) => (0, jsx_runtime_1.jsx)("button", { type: "button", className: 'swatch ' + c, "aria-label": (0, lang_1.t)('Background color') + ' ' + (i + 1), onClick: () => setColor(c), children: color === c && (0, jsx_runtime_1.jsx)(lucide_react_1.Check, { size: 16 }) }, c)), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Image, label: "Photo", action: () => picker.current?.click() })] }), (0, jsx_runtime_1.jsx)("input", { type: "file", hidden: true, accept: "image/*", ref: picker, onChange: e => { const f = e.target.files?.[0]; if (f)
-                        run(async () => setPhoto(await (0, api_1.smallPhoto)(f))); } }), (0, jsx_runtime_1.jsx)("button", { className: "primary", disabled: busy || !photo && !body.trim(), children: (0, lang_1.t)('Share status') })] }) });
+                return; setBusy(true); run(async () => { await (0, api_2.api)('/statuses', { body, color, photo, video }); await refresh(); close(); }).finally(() => setBusy(false)); }, children: [(0, jsx_runtime_1.jsxs)("div", { className: 'status-canvas ' + color, children: [photo && (0, jsx_runtime_1.jsx)("img", { src: 'data:' + photo.type + ';base64,' + photo.data, alt: "" }), videoUrl && (0, jsx_runtime_1.jsx)("video", { src: videoUrl, controls: true, playsInline: true }), (0, jsx_runtime_1.jsx)("textarea", { "aria-label": (0, lang_1.t)('Write a status'), placeholder: (0, lang_1.t)('Write a status'), maxLength: 650, value: body, onChange: e => setBody(e.target.value) })] }), (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('Status updates disappear after 24 hours.') }), (0, jsx_runtime_1.jsxs)("div", { className: "color-row", "aria-label": (0, lang_1.t)('Background color'), children: [['teal', 'violet', 'rose', 'forest', 'blue'].map((c, i) => (0, jsx_runtime_1.jsx)("button", { type: "button", className: 'swatch ' + c, "aria-label": (0, lang_1.t)('Background color') + ' ' + (i + 1), onClick: () => setColor(c), children: color === c && (0, jsx_runtime_1.jsx)(lucide_react_1.Check, { size: 16 }) }, c)), (0, jsx_runtime_1.jsx)(common_1.IconButton, { icon: lucide_react_1.Image, label: "Photo or video", action: () => picker.current?.click() })] }), (0, jsx_runtime_1.jsx)("input", { type: "file", hidden: true, accept: "image/*,video/mp4,video/webm", ref: picker, onChange: e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f)
+                        return; if (f.type.startsWith('video/')) {
+                        if (f.size > Math.min(data.config.uploadBytes, 4 * 1024 * 1024)) {
+                            run(async () => { throw Error('fileSize'); });
+                            return;
+                        }
+                        run(async () => { setVideo(await (0, api_1.encodeFile)(f, f.name)); setPhoto(undefined); setVideoUrl(URL.createObjectURL(f)); });
+                    }
+                    else {
+                        run(async () => { setPhoto(await (0, api_2.smallPhoto)(f)); setVideo(undefined); setVideoUrl(''); });
+                    } } }), (0, jsx_runtime_1.jsx)("button", { className: "primary", disabled: busy || !photo && !video && !body.trim(), children: (0, lang_1.t)('Share status') })] }) });
 }
 function Actions({ v }) {
     const { data, dialog, refresh, run, openRoom, say } = (0, common_1.useApp)(), close = () => dialog(null), m = v.message, r = data.rooms.find(x => x.id === (v.id || m?.room));
-    const [text, setText] = (0, react_1.useState)(m?.body || ''), [busy, setBusy] = (0, react_1.useState)(false), [dest, setDest] = (0, react_1.useState)('');
+    const [text, setText] = (0, react_1.useState)(m?.body || ''), [busy, setBusy] = (0, react_1.useState)(false), [dest, setDest] = (0, react_1.useState)(''), [password, setPassword] = (0, react_1.useState)('');
     const op = (0, react_1.useRef)(crypto.randomUUID());
     if (!r)
         return null;
-    const act = (action, value) => run(async () => { await (0, api_1.api)('/messages/' + m.id, { action, value }); await refresh(); close(); });
-    const flag = (key, value) => run(async () => { await (0, api_1.api)('/rooms/' + r.id, { key, value }); await refresh(); close(); });
+    const act = (action, value) => run(async () => { await (0, api_2.api)('/messages/' + m.id, { action, value }); await refresh(); close(); });
+    const flag = (key, value) => run(async () => { await (0, api_2.api)('/rooms/' + r.id, { key, value }); await refresh(); close(); });
     async function exportChat() {
         let before = 0, all = [];
         for (;;) {
-            const d = await (0, api_1.api)('/messages?room=' + r.id + (before ? '&before=' + before : ''));
+            const d = await (0, api_2.api)('/messages?room=' + r.id + (before ? '&before=' + before : ''));
             all = [...d.items, ...all];
             if (!d.more || !d.items.length)
                 break;
@@ -76791,13 +78251,17 @@ function Actions({ v }) {
     }
     if (v.kind === 'capture')
         return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Camera'), onClose: close, children: (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Take a photo'), (0, jsx_runtime_1.jsx)("input", { type: "file", accept: "image/*", capture: "environment", disabled: busy, onChange: e => { const f = e.target.files?.[0]; if (!f)
-                            return; setBusy(true); run(async () => { const file = await (0, api_1.smallPhoto)(f); await (0, api_1.api)('/messages', { room: r.id, body: '', client: op.current, file }); await refresh(); close(); }).finally(() => setBusy(false)); } })] }) });
+                            return; setBusy(true); run(async () => { const file = await (0, api_2.smallPhoto)(f); await (0, api_2.api)('/messages', { room: r.id, body: '', client: op.current, file }); await refresh(); close(); }).finally(() => setBusy(false)); } })] }) });
     if (v.kind === 'leave-group' || v.kind === 'remove-member') {
         const leave = v.kind === 'leave-group', label = leave ? 'Leave group' : 'Remove member';
-        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)(label), onClose: close, children: [(0, jsx_runtime_1.jsx)("p", { children: leave ? (r.owner === data.me.id ? (0, lang_1.t)('Another member will manage the group when you leave.') : (0, common_1.roomName)(data, r)) : data.people.find(p => p.id === v.mode)?.name }), (0, jsx_runtime_1.jsx)("button", { className: "primary danger-fill", onClick: () => run(async () => { await (0, api_1.api)('/rooms/' + r.id, { key: leave ? 'leave' : 'remove', value: v.mode }); await refresh(); close(); }), children: (0, lang_1.t)(label) })] });
+        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)(label), onClose: close, children: [(0, jsx_runtime_1.jsx)("p", { children: leave ? (r.owner === data.me.id ? (0, lang_1.t)('Another member will manage the group when you leave.') : (0, common_1.roomName)(data, r)) : data.people.find(p => p.id === v.mode)?.name }), (0, jsx_runtime_1.jsx)("button", { className: "primary danger-fill", onClick: () => run(async () => { await (0, api_2.api)('/rooms/' + r.id, { key: leave ? 'leave' : 'remove', value: v.mode }); await refresh(); close(); }), children: (0, lang_1.t)(label) })] });
     }
+    if (['lock-chat', 'unlock-chat', 'clear-chat', 'delete-chat'].includes(v.kind))
+        return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)(v.kind === 'lock-chat' ? 'Lock chat' : v.kind === 'unlock-chat' ? 'Unlock chat' : v.kind === 'clear-chat' ? 'Clear chat' : 'Delete chat'), onClose: close, children: ['lock-chat', 'unlock-chat'].includes(v.kind) ? (0, jsx_runtime_1.jsxs)("form", { onSubmit: e => { e.preventDefault(); run(async () => { await (0, api_2.api)('/rooms/' + r.id + (v.kind === 'unlock-chat' ? '/unlock' : '/lock'), { password, ...(v.kind === 'lock-chat' ? { locked: !r.locked } : {}) }); await refresh(); close(); if (v.kind === 'unlock-chat')
+                    openRoom(r.id, undefined, true); }); }, children: [(0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('Enter your account password to protect this conversation.') }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Password'), (0, jsx_runtime_1.jsx)("input", { type: "password", autoComplete: "current-password", required: true, value: password, onChange: e => setPassword(e.target.value) })] }), (0, jsx_runtime_1.jsx)("button", { className: "primary", children: (0, lang_1.t)('Confirm') })] }) : (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('This action only affects your account.') }), (0, jsx_runtime_1.jsx)("button", { className: "primary danger-fill", onClick: () => run(async () => { await (0, api_2.api)('/rooms/' + r.id, { key: v.kind === 'clear-chat' ? 'clear' : 'delete-chat' }); await refresh(); close(); }), children: (0, lang_1.t)('Confirm') })] }) });
     if (v.kind === 'room-menu' || v.kind === 'info')
-        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: v.kind === 'info' ? (0, lang_1.t)(r.kind === 'group' ? 'Group info' : 'Contact info') : (0, common_1.roomName)(data, r), onClose: close, children: [v.kind === 'info' && (0, jsx_runtime_1.jsxs)("div", { className: "identity", children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r }), (0, jsx_runtime_1.jsx)("h2", { children: (0, common_1.roomName)(data, r) })] }), (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [v.kind === 'room-menu' && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Info, label: (0, lang_1.t)(r.kind === 'group' ? 'Group info' : 'Contact info'), onClick: () => dialog({ kind: 'info', id: r.id }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Image, label: (0, lang_1.t)('Media, docs and links'), onClick: () => dialog({ kind: 'gallery', id: r.id }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Search, label: (0, lang_1.t)('Search messages'), onClick: () => dialog({ kind: 'chat-search', id: r.id }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Star, label: (0, lang_1.t)(r.favorite ? 'Remove favorite' : 'Favorite'), onClick: () => flag('favorite', !r.favorite) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Pin, label: (0, lang_1.t)(r.pinned ? 'Unpin chat' : 'Pin chat'), onClick: () => flag('pinned', !r.pinned) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Archive, label: (0, lang_1.t)(r.archived ? 'Unarchive' : 'Archive'), onClick: () => flag('archived', !r.archived) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.VolumeX, label: (0, lang_1.t)(r.muted ? 'Unmute' : 'Mute'), onClick: () => flag('muted', !r.muted) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.ArrowDownToLine, label: (0, lang_1.t)('Export chat'), onClick: () => run(exportChat) }), r.kind === 'group' && (0, jsx_runtime_1.jsx)(common_1.Row, { alert: true, icon: lucide_react_1.UsersRound, label: (0, lang_1.t)('Leave group'), onClick: () => dialog({ kind: 'leave-group', id: r.id }) }), r.kind === 'channel' && r.owner !== data.me.id && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Radio, label: (0, lang_1.t)('Unfollow'), onClick: () => run(async () => { await (0, api_1.api)('/rooms/' + r.id + '/follow', { follow: false }); await refresh(); close(); }) }), r.owner === data.me.id && ['group', 'channel'].includes(r.kind) && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Pencil, label: (0, lang_1.t)('Name'), onClick: () => dialog({ kind: 'rename', id: r.id }) })] }), v.kind === 'info' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("h4", { children: [(0, lang_1.t)('Members'), " \u00B7 ", (0, lang_1.count)(r.members.length)] }), r.kind === 'group' && r.owner === data.me.id && (0, jsx_runtime_1.jsx)("button", { className: "text-button", onClick: () => dialog({ kind: 'add-member', id: r.id }), children: (0, lang_1.t)('Add members') }), r.members.map(id => { const p = data.people.find(p => p.id === id); return (0, jsx_runtime_1.jsxs)("div", { className: "person-row", children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { p: p, small: true }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: p?.name }), (0, jsx_runtime_1.jsx)("small", { children: p?.about || '@' + p?.username })] }), r.kind === 'group' && r.owner === data.me.id && id !== data.me.id && (0, jsx_runtime_1.jsx)("button", { className: "text-button danger", onClick: () => dialog({ kind: 'remove-member', id: r.id, mode: id }), children: (0, lang_1.t)('Remove member') })] }, id); })] })] });
+        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: v.kind === 'info' ? (0, lang_1.t)(r.kind === 'group' ? 'Group info' : 'Contact info') : (0, common_1.roomName)(data, r), onClose: close, children: [(0, jsx_runtime_1.jsxs)("div", { className: "identity", children: [(0, jsx_runtime_1.jsx)("button", { className: "avatar-open", onClick: () => { const p = r.kind === 'saved' ? data.me : r.kind === 'direct' ? data.people.find(p => p.id === r.members.find(i => i !== data.me.id)) : null; if (p?.avatar)
+                                dialog({ kind: 'avatar', id: p.id, mode: p.name, room: r.id }); }, children: (0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: r }) }), (0, jsx_runtime_1.jsx)("h2", { children: (0, common_1.roomName)(data, r) })] }), (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [v.kind === 'room-menu' && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Info, label: (0, lang_1.t)(r.kind === 'group' ? 'Group info' : 'Contact info'), onClick: () => dialog({ kind: 'info', id: r.id }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Image, label: (0, lang_1.t)('Media, docs and links'), onClick: () => dialog({ kind: 'gallery', id: r.id }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Search, label: (0, lang_1.t)('Search messages'), onClick: () => dialog({ kind: 'chat-search', id: r.id }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Star, label: (0, lang_1.t)(r.favorite ? 'Remove favorite' : 'Favorite'), onClick: () => flag('favorite', !r.favorite) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Pin, label: (0, lang_1.t)(r.pinned ? 'Unpin chat' : 'Pin chat'), onClick: () => flag('pinned', !r.pinned) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Archive, label: (0, lang_1.t)(r.archived ? 'Unarchive' : 'Archive'), onClick: () => flag('archived', !r.archived) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.VolumeX, label: (0, lang_1.t)(r.muted ? 'Unmute' : 'Mute'), onClick: () => flag('muted', !r.muted) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Shield, label: (0, lang_1.t)(r.locked ? 'Unlock permanently' : 'Lock chat'), onClick: () => dialog({ kind: 'lock-chat', id: r.id }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Trash2, label: (0, lang_1.t)('Clear chat'), onClick: () => dialog({ kind: 'clear-chat', id: r.id }) }), r.kind !== 'saved' && (0, jsx_runtime_1.jsx)(common_1.Row, { alert: true, icon: lucide_react_1.Trash2, label: (0, lang_1.t)('Delete chat'), onClick: () => dialog({ kind: 'delete-chat', id: r.id }) }), " ", r.kind === 'direct' && (0, jsx_runtime_1.jsx)(common_1.Row, { alert: true, icon: lucide_react_1.Shield, label: (0, lang_1.t)(r.blocked ? 'Unblock' : 'Block contact'), onClick: () => run(async () => { await (0, api_2.api)('/rooms/' + r.id, { key: 'block', value: !r.blocked }); await refresh(); close(); }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.ArrowDownToLine, label: (0, lang_1.t)('Export chat'), onClick: () => run(exportChat) }), r.kind === 'group' && (0, jsx_runtime_1.jsx)(common_1.Row, { alert: true, icon: lucide_react_1.UsersRound, label: (0, lang_1.t)('Leave group'), onClick: () => dialog({ kind: 'leave-group', id: r.id }) }), r.kind === 'channel' && r.owner !== data.me.id && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Radio, label: (0, lang_1.t)('Unfollow'), onClick: () => run(async () => { await (0, api_2.api)('/rooms/' + r.id + '/follow', { follow: false }); await refresh(); close(); }) }), r.owner === data.me.id && ['group', 'channel'].includes(r.kind) && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Pencil, label: (0, lang_1.t)('Name'), onClick: () => dialog({ kind: 'rename', id: r.id }) })] }), v.kind === 'info' && (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("h4", { children: [(0, lang_1.t)('Members'), " \u00B7 ", (0, lang_1.count)(r.members.length)] }), r.kind === 'group' && r.owner === data.me.id && (0, jsx_runtime_1.jsx)("button", { className: "text-button", onClick: () => dialog({ kind: 'add-member', id: r.id }), children: (0, lang_1.t)('Add members') }), r.members.map(id => { const p = data.people.find(p => p.id === id); return (0, jsx_runtime_1.jsxs)("div", { className: "person-row", children: [(0, jsx_runtime_1.jsx)(common_1.Avatar, { p: p, small: true }), (0, jsx_runtime_1.jsxs)("span", { children: [(0, jsx_runtime_1.jsx)("b", { children: p?.name }), (0, jsx_runtime_1.jsx)("small", { children: p?.about || '@' + p?.username })] }), r.kind === 'group' && r.owner === data.me.id && id !== data.me.id && (0, jsx_runtime_1.jsx)("button", { className: "text-button danger", onClick: () => dialog({ kind: 'remove-member', id: r.id, mode: id }), children: (0, lang_1.t)('Remove member') })] }, id); })] })] });
     if (!m)
         return null;
     if (v.kind === 'message-info')
@@ -76807,21 +78271,216 @@ function Actions({ v }) {
     if (v.kind === 'delete')
         return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Confirm delete'), onClose: close, children: (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [(0, jsx_runtime_1.jsx)(common_1.Row, { alert: true, icon: lucide_react_1.Trash2, label: (0, lang_1.t)('Delete for me'), onClick: () => act('hide') }), m.sender === data.me.id && (0, jsx_runtime_1.jsx)(common_1.Row, { alert: true, icon: lucide_react_1.Trash2, label: (0, lang_1.t)('Delete for everyone'), onClick: () => act('delete') })] }) });
     if (v.kind === 'forward')
-        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)('Forward'), onClose: close, children: [(0, jsx_runtime_1.jsx)(sidebar_1.SearchBox, { value: dest, change: setDest }), data.rooms.filter(r => (0, common_1.roomName)(data, r).toLocaleLowerCase().includes(dest.toLocaleLowerCase()) && (r.kind !== 'channel' || r.owner === data.me.id)).map(room => (0, jsx_runtime_1.jsxs)("button", { disabled: busy, className: "person-row", onClick: () => { setBusy(true); run(async () => { await (0, api_1.api)('/messages', { room: room.id, body: '', client: op.current, forward: m.id }); await refresh(); openRoom(room.id); }).finally(() => setBusy(false)); }, children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: room }), (0, jsx_runtime_1.jsx)("span", { children: (0, jsx_runtime_1.jsx)("b", { children: (0, common_1.roomName)(data, room) }) })] }, room.id))] });
-    return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)('Options'), onClose: close, children: [(0, jsx_runtime_1.jsx)("div", { className: "react-strip", children: thread_1.reactionSet.map(e => (0, jsx_runtime_1.jsx)("button", { onClick: () => act('react', m.reactions.some(x => x.person === data.me.id && x.emoji === e) ? '' : e), children: e }, e)) }), (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [(r.kind !== 'channel' || r.owner === data.me.id) && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Reply, label: (0, lang_1.t)('Reply'), onClick: () => openRoom(r.id, m) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Forward, label: (0, lang_1.t)('Forward'), onClick: () => dialog({ kind: 'forward', message: m }) }), m.body && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Copy, label: (0, lang_1.t)('Copy'), onClick: () => run(async () => { await navigator.clipboard.writeText(m.body); close(); say((0, lang_1.t)('Copied')); }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Star, label: (0, lang_1.t)(m.starred ? 'Unstar' : 'Star'), onClick: () => act('star', !m.starred) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Info, label: (0, lang_1.t)('Message info'), onClick: () => dialog({ kind: 'message-info', message: m }) }), m.sender === data.me.id && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Pencil, label: (0, lang_1.t)('Edit'), onClick: () => dialog({ kind: 'edit', message: m }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { alert: true, icon: lucide_react_1.Trash2, label: (0, lang_1.t)('Delete'), onClick: () => dialog({ kind: 'delete', message: m }) })] })] });
+        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)('Forward'), onClose: close, children: [(0, jsx_runtime_1.jsx)(sidebar_1.SearchBox, { value: dest, change: setDest }), data.rooms.filter(r => (0, common_1.roomName)(data, r).toLocaleLowerCase().includes(dest.toLocaleLowerCase()) && (r.kind !== 'channel' || r.owner === data.me.id)).map(room => (0, jsx_runtime_1.jsxs)("button", { disabled: busy, className: "person-row", onClick: () => { setBusy(true); run(async () => { await (0, api_2.api)('/messages', { room: room.id, body: '', client: op.current, forward: m.id }); await refresh(); openRoom(room.id); }).finally(() => setBusy(false)); }, children: [(0, jsx_runtime_1.jsx)(common_1.RoomAvatar, { room: room }), (0, jsx_runtime_1.jsx)("span", { children: (0, jsx_runtime_1.jsx)("b", { children: (0, common_1.roomName)(data, room) }) })] }, room.id))] });
+    return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Options'), onClose: close, children: (0, jsx_runtime_1.jsxs)("div", { className: "message-action-menu", children: [(0, jsx_runtime_1.jsx)("div", { className: "react-strip", children: thread_1.reactionSet.map(e => (0, jsx_runtime_1.jsx)("button", { onClick: () => act('react', m.reactions.some(x => x.person === data.me.id && x.emoji === e) ? '' : e), children: e }, e)) }), (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [(r.kind !== 'channel' || r.owner === data.me.id) && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Reply, label: (0, lang_1.t)('Reply'), onClick: () => openRoom(r.id, m) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Forward, label: (0, lang_1.t)('Forward'), onClick: () => dialog({ kind: 'forward', message: m }) }), m.body && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Copy, label: (0, lang_1.t)('Copy'), onClick: () => run(async () => { await navigator.clipboard.writeText(m.body); close(); say((0, lang_1.t)('Copied')); }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Star, label: (0, lang_1.t)(m.starred ? 'Unstar' : 'Star'), onClick: () => act('star', !m.starred) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Info, label: (0, lang_1.t)('Message info'), onClick: () => dialog({ kind: 'message-info', message: m }) }), m.sender === data.me.id && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Pencil, label: (0, lang_1.t)('Edit'), onClick: () => dialog({ kind: 'edit', message: m }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { alert: true, icon: lucide_react_1.Trash2, label: (0, lang_1.t)('Delete'), onClick: () => dialog({ kind: 'delete', message: m }) })] })] }) });
 }
 function Gallery({ v }) {
     const { data, dialog, revision, run } = (0, common_1.useApp)(), [mode, setMode] = (0, react_1.useState)('media'), [q, setQ] = (0, react_1.useState)(''), [items, setItems] = (0, react_1.useState)([]), [more, setMore] = (0, react_1.useState)(false);
     const query = (before = 0) => (v.kind === 'starred' ? '/starred?' : '/messages?room=' + v.id + '&') + (v.kind === 'gallery' ? 'gallery=' + mode : 'search=' + encodeURIComponent(q)) + (before ? '&before=' + before : '');
-    (0, react_1.useEffect)(() => { let alive = true; run(async () => { const d = await (0, api_1.api)(query()); if (alive) {
+    (0, react_1.useEffect)(() => { let alive = true; run(async () => { const d = await (0, api_2.api)(query()); if (alive) {
         setItems(d.items.reverse());
         setMore(d.more);
     } }); return () => { alive = false; }; }, [mode, q, revision, v.kind]);
-    return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)(v.kind === 'starred' ? 'Starred messages' : v.kind === 'gallery' ? 'Media, docs and links' : 'Search messages'), onClose: () => dialog(null), wide: v.kind === 'gallery', children: [v.kind === 'gallery' ? (0, jsx_runtime_1.jsx)("div", { className: "gallery-tabs", children: ['media', 'docs', 'links'].map(s => (0, jsx_runtime_1.jsx)("button", { className: s === mode ? 'selected' : '', onClick: () => setMode(s), children: (0, lang_1.t)(s[0].toUpperCase() + s.slice(1)) }, s)) }) : (0, jsx_runtime_1.jsx)(sidebar_1.SearchBox, { value: q, change: setQ, label: "Search messages" }), (0, jsx_runtime_1.jsx)("div", { className: v.kind === 'gallery' && mode === 'media' ? 'gallery-grid' : 'result-list', children: items.map(m => (0, jsx_runtime_1.jsxs)("div", { className: "result-item", children: [m.file && (0, jsx_runtime_1.jsx)(thread_1.MediaFile, { file: m.file }), (0, jsx_runtime_1.jsx)("p", { dir: "auto", children: (0, jsx_runtime_1.jsx)(thread_1.LinkedText, { text: m.body }) }), (0, jsx_runtime_1.jsxs)("button", { className: "text-button", onClick: () => dialog({ kind: 'message', message: m }), children: [data.people.find(p => p.id === m.sender)?.name, " \u00B7 ", (0, lang_1.day)(m.created)] })] }, m.id)) }), !items.length && (0, jsx_runtime_1.jsx)(common_1.Empty, { title: v.kind === 'starred' ? 'No starred messages' : 'No results' }), " ", more && (0, jsx_runtime_1.jsx)("button", { className: "text-button", onClick: () => run(async () => { const d = await (0, api_1.api)(query(items.at(-1)?.seq)); setItems(old => [...old, ...d.items.reverse()]); setMore(d.more); }), children: (0, lang_1.t)('Show more') })] });
+    return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)(v.kind === 'starred' ? 'Starred messages' : v.kind === 'gallery' ? 'Media, docs and links' : 'Search messages'), onClose: () => dialog(null), wide: v.kind === 'gallery', children: [v.kind === 'gallery' ? (0, jsx_runtime_1.jsx)("div", { className: "gallery-tabs", children: ['media', 'docs', 'links'].map(s => (0, jsx_runtime_1.jsx)("button", { className: s === mode ? 'selected' : '', onClick: () => setMode(s), children: (0, lang_1.t)(s[0].toUpperCase() + s.slice(1)) }, s)) }) : (0, jsx_runtime_1.jsx)(sidebar_1.SearchBox, { value: q, change: setQ, label: "Search messages" }), (0, jsx_runtime_1.jsx)("div", { className: v.kind === 'gallery' && mode === 'media' ? 'gallery-grid' : 'result-list', children: items.map(m => (0, jsx_runtime_1.jsxs)("div", { className: "result-item", children: [m.file && (0, jsx_runtime_1.jsx)(thread_1.MediaFile, { file: m.file }), (0, jsx_runtime_1.jsx)("p", { dir: "auto", children: (0, jsx_runtime_1.jsx)(thread_1.LinkedText, { text: m.body }) }), (0, jsx_runtime_1.jsxs)("button", { className: "text-button", onClick: () => dialog({ kind: 'message', message: m }), children: [data.people.find(p => p.id === m.sender)?.name, " \u00B7 ", (0, lang_1.day)(m.created)] })] }, m.id)) }), !items.length && (0, jsx_runtime_1.jsx)(common_1.Empty, { title: v.kind === 'starred' ? 'No starred messages' : 'No results' }), " ", more && (0, jsx_runtime_1.jsx)("button", { className: "text-button", onClick: () => run(async () => { const d = await (0, api_2.api)(query(items.at(-1)?.seq)); setItems(old => [...old, ...d.items.reverse()]); setMore(d.more); }), children: (0, lang_1.t)('Show more') })] });
 }
 
 },
-26:function(module,exports,__require){
+32:function(module,exports,__require){
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.StoryViewer = StoryViewer;
+const jsx_runtime_1 = __require(1);
+const react_1 = __importStar(__require(4));
+const lucide_react_1 = __require(16);
+const api_1 = __require(19);
+const lang_1 = __require(17);
+const common_1 = __require(20);
+const thread_1 = __require(27);
+const IMAGE_DURATION = 6000;
+function StoryViewer({ id, close }) {
+    const { data, run, refresh, openRoom } = (0, common_1.useApp)();
+    const ordered = [...data.statuses].sort((a, b) => a.created - b.created);
+    const first = ordered.find(s => s.id === id);
+    const sequence = [...ordered.filter(s => s.author === first?.author), ...ordered.filter(s => s.author !== first?.author)];
+    const [stickerMenu, setStickerMenu] = (0, react_1.useState)(false);
+    const [index, setIndex] = (0, react_1.useState)(Math.max(0, sequence.findIndex(s => s.id === id))), [elapsed, setElapsed] = (0, react_1.useState)(0), [paused, setPaused] = (0, react_1.useState)(false), [reply, setReply] = (0, react_1.useState)(''), [emojis, setEmojis] = (0, react_1.useState)(false), [muted, setMuted] = (0, react_1.useState)(true);
+    const ref = (0, react_1.useRef)(null), start = (0, react_1.useRef)(0), point = (0, react_1.useRef)(null);
+    const current = sequence[index], author = data.people.find(p => p.id === current?.author), own = current?.author === data.me.id;
+    (0, react_1.useEffect)(() => { setElapsed(0); setPaused(false); setEmojis(false); setStickerMenu(false); if (current && !own && !current.seen)
+        (0, api_1.api)('/statuses/' + current.id, { action: 'view' }).then(refresh).catch(() => { }); }, [current?.id]);
+    (0, react_1.useEffect)(() => {
+        if (!current || paused || document.hidden)
+            return;
+        start.current = performance.now();
+        const timer = setInterval(() => {
+            if (current.video && ref.current?.duration && Number.isFinite(ref.current.duration))
+                return;
+            setElapsed(old => Math.min(1, old + (performance.now() - start.current) / IMAGE_DURATION));
+            start.current = performance.now();
+        }, 80);
+        return () => clearInterval(timer);
+    }, [current?.id, paused]);
+    (0, react_1.useEffect)(() => { if (elapsed >= 1)
+        forward(); }, [elapsed]);
+    (0, react_1.useEffect)(() => { function keyboard(e) { if (e.key === 'Escape')
+        close(); if (e.key === 'ArrowRight')
+        forward(); if (e.key === 'ArrowLeft')
+        back(); } window.addEventListener('keydown', keyboard); return () => window.removeEventListener('keydown', keyboard); }, [index, sequence.length]);
+    (0, react_1.useEffect)(() => { const hidden = () => setPaused(document.hidden); document.addEventListener('visibilitychange', hidden); return () => document.removeEventListener('visibilitychange', hidden); }, []);
+    function forward() { if (index + 1 < sequence.length) {
+        setIndex(i => i + 1);
+    }
+    else
+        close(); }
+    function back() { if (index > 0)
+        setIndex(i => i - 1);
+    else
+        setElapsed(0); }
+    async function react(emoji) { if (!current || own)
+        return; setEmojis(false); await run(async () => { await (0, api_1.api)('/statuses/' + current.id, { action: 'react', value: current.myReaction === emoji ? '' : emoji }); await refresh(); }); }
+    async function send() { if (!reply.trim() || own || !current)
+        return; await run(async () => { const r = await (0, api_1.api)('/statuses/' + current.id + '/reply', { text: reply.trim() }); close(); await refresh(); openRoom(r.room); }); }
+    async function sendSticker(emoji) {
+        if (!current || own)
+            return;
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+        if (!ctx)
+            return;
+        ctx.font = '175px system-ui';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(emoji, 128, 132);
+        const file = { name: 'sticker.png', type: 'image/png', data: canvas.toDataURL('image/png').split(',')[1] };
+        await run(async () => { const r = await (0, api_1.api)('/statuses/' + current.id + '/reply', { file }); close(); await refresh(); openRoom(r.room); });
+    }
+    if (!current)
+        return null;
+    const same = sequence.filter(s => s.author === current.author), sameIdx = same.findIndex(s => s.id === current.id);
+    return (0, jsx_runtime_1.jsx)("div", { className: "story-viewer", role: "dialog", "aria-modal": "true", "aria-label": (0, lang_1.t)('Status'), children: (0, jsx_runtime_1.jsxs)("div", { className: "story-frame", children: [(0, jsx_runtime_1.jsx)("div", { className: "story-progress", children: same.map((s, i) => (0, jsx_runtime_1.jsx)("span", { children: (0, jsx_runtime_1.jsx)("i", { style: { width: (i < sameIdx ? 100 : i > sameIdx ? 0 : elapsed * 100) + '%' } }) }, s.id)) }), (0, jsx_runtime_1.jsxs)("header", { className: "story-bar", children: [(0, jsx_runtime_1.jsx)("button", { onClick: close, "aria-label": (0, lang_1.t)('Close'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.X, {}) }), (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: author, small: true }), (0, jsx_runtime_1.jsx)("strong", { children: own ? (0, lang_1.t)('My status') : author?.name }), (0, jsx_runtime_1.jsx)("time", { children: (0, lang_1.clock)(current.created) }), current.video && (0, jsx_runtime_1.jsx)("button", { onClick: () => setMuted(v => !v), "aria-label": (0, lang_1.t)(muted ? 'Unmute' : 'Mute'), children: muted ? (0, jsx_runtime_1.jsx)(lucide_react_1.VolumeX, {}) : (0, jsx_runtime_1.jsx)(lucide_react_1.Volume2, {}) }), own && (0, jsx_runtime_1.jsxs)("small", { children: [current.views, " ", (0, lang_1.t)('Views')] })] }), (0, jsx_runtime_1.jsxs)("div", { className: 'story-content ' + current.color, onPointerDown: e => { point.current = { x: e.clientX, y: e.clientY }; setPaused(true); ref.current?.pause(); }, onPointerUp: e => { const p = point.current; point.current = null; setPaused(false); if (current.video)
+                        ref.current?.play().catch(() => { }); if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 15) {
+                        const box = e.currentTarget.getBoundingClientRect();
+                        if (e.clientX - box.left < box.width * .3)
+                            back();
+                        else if (e.clientX - box.left > box.width * .7)
+                            forward();
+                    } }, onPointerCancel: () => { point.current = null; setPaused(false); }, children: [current.picture > 0 && (0, jsx_runtime_1.jsx)("img", { src: '/api/status-photo/' + current.id, alt: (0, lang_1.t)('Status photo') }), current.video > 0 && (0, jsx_runtime_1.jsx)("video", { ref: ref, src: '/api/status-video/' + current.id, autoPlay: true, muted: muted, playsInline: true, preload: "metadata", onTimeUpdate: e => { const v = e.currentTarget; if (v.duration && Number.isFinite(v.duration))
+                                setElapsed(v.currentTime / v.duration); }, onEnded: forward }, current.id), !!current.body && (0, jsx_runtime_1.jsx)("p", { dir: "auto", children: current.body })] }), own ? (0, jsx_runtime_1.jsxs)("footer", { className: "story-footer", children: [(0, jsx_runtime_1.jsxs)("span", { children: [current.views, " ", (0, lang_1.t)('Views'), " \u00B7 ", current.reactions, " ", (0, lang_1.t)('Reactions')] }), (0, jsx_runtime_1.jsx)("button", { onClick: () => run(async () => { await (0, api_1.api)('/statuses/' + current.id, { action: 'delete' }); await refresh(); forward(); }), children: (0, lang_1.t)('Delete') })] }) : (0, jsx_runtime_1.jsxs)("footer", { className: "story-footer", children: [(0, jsx_runtime_1.jsx)("div", { className: "story-reactions", hidden: !emojis, children: thread_1.reactionSet.map(emoji => (0, jsx_runtime_1.jsx)("button", { onClick: () => react(emoji), children: emoji }, emoji)) }), (0, jsx_runtime_1.jsx)("div", { className: "story-reactions", hidden: !stickerMenu, children: ['😍', '🥰', '😂', '🔥', '💯', '👏', '🙏'].map(emoji => (0, jsx_runtime_1.jsx)("button", { onClick: () => sendSticker(emoji), children: emoji }, emoji)) }), (0, jsx_runtime_1.jsx)("input", { value: reply, placeholder: (0, lang_1.t)('Reply to status'), "aria-label": (0, lang_1.t)('Reply to status'), onFocus: () => setPaused(true), onBlur: () => setPaused(false), onChange: e => setReply(e.target.value), onKeyDown: e => { if (e.key === 'Enter')
+                                send(); } }), (0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('Sticker'), onClick: () => { setStickerMenu(v => !v); setEmojis(false); }, children: (0, jsx_runtime_1.jsx)(lucide_react_1.Sticker, {}) }), (0, jsx_runtime_1.jsx)("button", { className: current.myReaction ? 'story-liked' : '', "aria-label": (0, lang_1.t)('React'), onClick: () => setEmojis(v => !v), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Heart, { fill: current.myReaction ? 'currentColor' : 'none' }) }), (0, jsx_runtime_1.jsx)("button", { onClick: send, disabled: !reply.trim(), "aria-label": (0, lang_1.t)('Send'), children: (0, jsx_runtime_1.jsx)(lucide_react_1.Send, {}) })] })] }) });
+}
+
+},
+33:function(module,exports,__require){
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.AvatarViewer = AvatarViewer;
+const jsx_runtime_1 = __require(1);
+const react_1 = __importStar(__require(4));
+const lucide_react_1 = __require(16);
+const lang_1 = __require(17);
+function AvatarViewer({ person, name, close }) {
+    const [scale, setScale] = (0, react_1.useState)(1);
+    const [point, setPoint] = (0, react_1.useState)({ x: 0, y: 0 });
+    const drag = (0, react_1.useRef)(null);
+    const image = (0, react_1.useRef)(null);
+    const closeRef = (0, react_1.useRef)(close);
+    closeRef.current = close;
+    (0, react_1.useEffect)(() => {
+        const prior = document.activeElement;
+        function onKey(e) {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                closeRef.current();
+            }
+            if (e.key === '+' || e.key === '=')
+                setScale(s => Math.min(5, s + .5));
+            if (e.key === '-')
+                setScale(s => Math.max(1, s - .5));
+        }
+        window.addEventListener('keydown', onKey, true);
+        image.current?.focus();
+        return () => { window.removeEventListener('keydown', onKey, true); prior?.focus?.(); };
+    }, []);
+    function zoom(next) { setScale(s => { const value = Math.max(1, Math.min(5, next)); if (value === 1)
+        setPoint({ x: 0, y: 0 }); return value; }); }
+    return (0, jsx_runtime_1.jsxs)("div", { className: "avatar-viewer", role: "dialog", "aria-modal": "true", "aria-label": (0, lang_1.t)('Profile photo'), onClick: close, children: [(0, jsx_runtime_1.jsxs)("header", { children: [(0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('Close'), onClick: e => { e.stopPropagation(); close(); }, children: (0, jsx_runtime_1.jsx)(lucide_react_1.X, { size: 24 }) }), (0, jsx_runtime_1.jsx)("strong", { children: name }), (0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('Zoom'), onClick: e => { e.stopPropagation(); zoom(scale + .5); }, children: (0, jsx_runtime_1.jsx)(lucide_react_1.Plus, {}) }), (0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('Zoom'), onClick: e => { e.stopPropagation(); zoom(scale - .5); }, children: (0, jsx_runtime_1.jsx)(lucide_react_1.Minus, {}) })] }), (0, jsx_runtime_1.jsx)("div", { className: "avatar-full", onClick: close, onWheel: e => { e.preventDefault(); zoom(scale + (e.deltaY > 0 ? -.2 : .2)); }, children: (0, jsx_runtime_1.jsx)("img", { ref: image, tabIndex: 0, src: '/api/avatar/' + encodeURIComponent(person), alt: name, draggable: false, style: { transform: `translate(${point.x}px,${point.y}px) scale(${scale})` }, onClick: e => e.stopPropagation(), onPointerDown: e => { e.stopPropagation(); if (scale <= 1)
+                        return; drag.current = { x: e.clientX - point.x, y: e.clientY - point.y, id: e.pointerId }; e.currentTarget.setPointerCapture(e.pointerId); }, onPointerMove: e => { if (drag.current?.id === e.pointerId && scale > 1) {
+                        setPoint({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y });
+                    } }, onPointerUp: e => { if (drag.current?.id === e.pointerId)
+                        drag.current = null; }, onPointerCancel: () => { drag.current = null; } }) })] });
+}
+
+},
+34:function(module,exports,__require){
 "use strict";
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
@@ -76860,12 +78519,14 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.accountKinds = void 0;
 exports.AccountDialog = AccountDialog;
 const jsx_runtime_1 = __require(1);
+const AvatarCropper_1 = __require(35);
 const react_1 = __importStar(__require(4));
 const lucide_react_1 = __require(16);
 const api_1 = __require(19);
 const lang_1 = __require(17);
 const common_1 = __require(20);
-exports.accountKinds = ['settings', 'profile', 'privacy', 'password', 'sessions', 'push', 'admin', 'account-create', 'issued', 'account-action', 'logout'];
+const presence_1 = __require(21);
+exports.accountKinds = ['settings', 'profile', 'privacy', 'password', 'sessions', 'security', 'push', 'admin', 'account-create', 'issued', 'account-action', 'logout'];
 function b64(raw) {
     const s = atob(raw.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(raw.length / 4) * 4, '='));
     return Uint8Array.from(s, c => c.charCodeAt(0));
@@ -76873,14 +78534,18 @@ function b64(raw) {
 function AccountDialog({ v }) {
     const { data, dialog, refresh, run, say } = (0, common_1.useApp)(), close = () => dialog(null);
     const [name, setName] = (0, react_1.useState)(v.kind === 'profile' ? data.me.name : ''), [about, setAbout] = (0, react_1.useState)(data.me.about), [username, setUsername] = (0, react_1.useState)(''), [password, setPassword] = (0, react_1.useState)(''), [old, setOld] = (0, react_1.useState)(''), [admin, setAdmin] = (0, react_1.useState)(false), [busy, setBusy] = (0, react_1.useState)(false);
-    const [result, setResult] = (0, react_1.useState)(null), [sessions, setSessions] = (0, react_1.useState)([]), [subscribed, setSubscribed] = (0, react_1.useState)(false), [photo, setPhoto] = (0, react_1.useState)();
+    const [result, setResult] = (0, react_1.useState)(null), [sessions, setSessions] = (0, react_1.useState)([]), [alerts, setAlerts] = (0, react_1.useState)([]), [subscribed, setSubscribed] = (0, react_1.useState)(false), [photo, setPhoto] = (0, react_1.useState)();
     const photoRef = (0, react_1.useRef)(null);
+    const [cropping, setCropping] = (0, react_1.useState)(null);
     const loadSessions = () => (0, api_1.api)('/sessions').then(setSessions);
     (0, react_1.useEffect)(() => {
         let live = true;
         if (v.kind === 'sessions')
             (0, api_1.api)('/sessions').then(s => { if (live)
                 setSessions(s); }).catch(() => { });
+        if (v.kind === 'security')
+            (0, api_1.api)('/security-alerts').then(s => { if (live)
+                setAlerts(s); }).catch(() => { });
         if (v.kind === 'push' && 'serviceWorker' in navigator && data.config.pushKey) {
             (async () => {
                 const registration = await navigator.serviceWorker.getRegistration();
@@ -76907,18 +78572,20 @@ function AccountDialog({ v }) {
     if (result)
         return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)('Issued password'), onClose: close, children: [(0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('Give these credentials to the user.') }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Username'), (0, jsx_runtime_1.jsx)("input", { dir: "ltr", readOnly: true, value: result.username })] }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Password'), (0, jsx_runtime_1.jsx)("input", { dir: "ltr", readOnly: true, value: result.password })] }), (0, jsx_runtime_1.jsxs)("button", { className: "primary", onClick: () => submit(async () => { await navigator.clipboard.writeText(result.username + '\n' + result.password); say((0, lang_1.t)('Copied')); }), children: [(0, jsx_runtime_1.jsx)(lucide_react_1.Copy, { size: 17 }), (0, lang_1.t)('Copy')] })] });
     if (v.kind === 'settings')
-        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)('Settings'), onClose: close, children: [(0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [(0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.UserRound, label: (0, lang_1.t)('Edit profile'), onClick: () => dialog({ kind: 'profile' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.KeyRound, label: (0, lang_1.t)('Change password'), onClick: () => dialog({ kind: 'password' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.LockKeyhole, label: (0, lang_1.t)('Privacy'), onClick: () => dialog({ kind: 'privacy' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Bell, label: (0, lang_1.t)('Notifications'), onClick: () => dialog({ kind: 'push' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.MonitorSmartphone, label: (0, lang_1.t)('Linked devices'), onClick: () => dialog({ kind: 'sessions' }) })] }), (0, jsx_runtime_1.jsx)("h4", { children: (0, lang_1.t)('Appearance') }), (0, jsx_runtime_1.jsx)(common_1.Appearance, {}), !!data.me.admin && (0, jsx_runtime_1.jsx)("div", { className: "settings-group", children: (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Shield, label: (0, lang_1.t)('Manage accounts'), onClick: () => dialog({ kind: 'admin' }) }) }), (0, jsx_runtime_1.jsx)("div", { className: "settings-group", children: (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.LogOut, label: (0, lang_1.t)('Sign out'), alert: true, onClick: () => dialog({ kind: 'logout' }) }) })] });
+        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)('Settings'), onClose: close, children: [(0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [(0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.UserRound, label: (0, lang_1.t)('Edit profile'), onClick: () => dialog({ kind: 'profile' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.KeyRound, label: (0, lang_1.t)('Change password'), onClick: () => dialog({ kind: 'password' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.LockKeyhole, label: (0, lang_1.t)('Privacy'), onClick: () => dialog({ kind: 'privacy' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Bell, label: (0, lang_1.t)('Notifications'), onClick: () => dialog({ kind: 'push' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.MonitorSmartphone, label: (0, lang_1.t)('Linked devices'), onClick: () => dialog({ kind: 'sessions' }) }), (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.ShieldCheck, label: (0, lang_1.t)('Security alerts'), onClick: () => dialog({ kind: 'security' }) })] }), (0, jsx_runtime_1.jsx)("h4", { children: (0, lang_1.t)('Appearance') }), (0, jsx_runtime_1.jsx)(common_1.Appearance, {}), !!data.me.admin && (0, jsx_runtime_1.jsx)("div", { className: "settings-group", children: (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.Shield, label: (0, lang_1.t)('Manage accounts'), onClick: () => dialog({ kind: 'admin' }) }) }), (0, jsx_runtime_1.jsx)("div", { className: "settings-group", children: (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.LogOut, label: (0, lang_1.t)('Sign out'), alert: true, onClick: () => dialog({ kind: 'logout' }) }) })] });
     if (v.kind === 'logout')
         return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Sign out'), onClose: close, children: (0, jsx_runtime_1.jsx)("button", { className: "primary danger-fill", onClick: () => submit(async () => { await (0, api_1.api)('/logout', {}); window.dispatchEvent(new Event('sora-signed-out')); }), children: (0, lang_1.t)('Sign out') }) });
     if (v.kind === 'profile')
-        return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Edit profile'), onClose: close, children: (0, jsx_runtime_1.jsxs)("form", { onSubmit: e => { e.preventDefault(); submit(async () => { await (0, api_1.api)('/profile', { name, about, photo }); await refresh(); close(); }); }, children: [(0, jsx_runtime_1.jsx)("div", { className: "profile-pic", children: photo ? (0, jsx_runtime_1.jsx)("img", { src: 'data:' + photo.type + ';base64,' + photo.data, alt: "" }) : (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: photo === null ? { ...data.me, avatar: 0 } : data.me }) }), (0, jsx_runtime_1.jsxs)("div", { className: "center-actions", children: [(0, jsx_runtime_1.jsx)("button", { type: "button", className: "text-button", onClick: () => photoRef.current?.click(), children: (0, lang_1.t)('Change photo') }), (photo || data.me.avatar > 0) && (0, jsx_runtime_1.jsx)("button", { type: "button", className: "text-button danger", onClick: () => setPhoto(null), children: (0, lang_1.t)('Remove photo') })] }), (0, jsx_runtime_1.jsx)("input", { hidden: true, ref: photoRef, type: "file", accept: "image/*", onChange: e => { const f = e.target.files?.[0]; if (f)
-                            submit(async () => setPhoto(await (0, api_1.smallPhoto)(f))); } }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Display name'), (0, jsx_runtime_1.jsx)("input", { value: name, onChange: e => setName(e.target.value), maxLength: 72, required: true })] }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('About'), (0, jsx_runtime_1.jsx)("textarea", { value: about, onChange: e => setAbout(e.target.value), maxLength: 180 })] }), (0, jsx_runtime_1.jsxs)("p", { className: "muted", dir: "ltr", children: ["@", data.me.username] }), submitBtn()] }) });
+        return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)('Edit profile'), onClose: close, children: [(0, jsx_runtime_1.jsxs)("form", { onSubmit: e => { e.preventDefault(); submit(async () => { await (0, api_1.api)('/profile', { name, about, photo }); await refresh(); close(); }); }, children: [(0, jsx_runtime_1.jsx)("div", { className: "profile-pic", children: photo ? (0, jsx_runtime_1.jsx)("img", { src: 'data:' + photo.type + ';base64,' + photo.data, alt: "" }) : (0, jsx_runtime_1.jsx)(common_1.Avatar, { p: photo === null ? { ...data.me, avatar: 0 } : data.me }) }), (0, jsx_runtime_1.jsxs)("div", { className: "center-actions", children: [(0, jsx_runtime_1.jsx)("button", { type: "button", className: "text-button", onClick: () => photoRef.current?.click(), children: (0, lang_1.t)('Change photo') }), (photo || data.me.avatar > 0) && (0, jsx_runtime_1.jsx)("button", { type: "button", className: "text-button danger", onClick: () => setPhoto(null), children: (0, lang_1.t)('Remove photo') })] }), (0, jsx_runtime_1.jsx)("input", { hidden: true, ref: photoRef, type: "file", accept: "image/*", onChange: e => { const f = e.target.files?.[0]; if (f)
+                                setCropping(f); } }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Display name'), (0, jsx_runtime_1.jsx)("input", { value: name, onChange: e => setName(e.target.value), maxLength: 72, required: true })] }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('About'), (0, jsx_runtime_1.jsx)("textarea", { value: about, onChange: e => setAbout(e.target.value), maxLength: 180 })] }), (0, jsx_runtime_1.jsxs)("p", { className: "muted", dir: "ltr", children: ["@", data.me.username] }), submitBtn()] }), cropping && (0, jsx_runtime_1.jsx)(AvatarCropper_1.AvatarCropper, { file: cropping, onClose: () => setCropping(null), onSave: photo => { setPhoto(photo); setCropping(null); } })] });
     if (v.kind === 'privacy')
         return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Privacy'), onClose: close, children: (0, jsx_runtime_1.jsxs)("label", { className: "switch-row", children: [(0, lang_1.t)('Show online status'), (0, jsx_runtime_1.jsx)("input", { type: "checkbox", checked: !!data.me.visible, onChange: e => { const value = e.target.checked; submit(async () => { await (0, api_1.api)('/profile', { visible: value }); await refresh(); }); } })] }) });
     if (v.kind === 'password')
         return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Change password'), onClose: close, children: (0, jsx_runtime_1.jsxs)("form", { onSubmit: e => { e.preventDefault(); submit(async () => { await (0, api_1.api)('/password', { old, password }); window.dispatchEvent(new Event('sora-signed-out')); }); }, children: [(0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Current password'), (0, jsx_runtime_1.jsx)("input", { type: "password", autoComplete: "current-password", value: old, onChange: e => setOld(e.target.value), required: true })] }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('New password'), (0, jsx_runtime_1.jsx)("input", { type: "password", autoComplete: "new-password", value: password, onChange: e => setPassword(e.target.value), minLength: 12, required: true })] }), submitBtn()] }) });
     if (v.kind === 'sessions')
-        return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Linked devices'), onClose: close, children: sessions.map(s => (0, jsx_runtime_1.jsxs)("div", { className: "session", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.MonitorSmartphone, { size: 22 }), (0, jsx_runtime_1.jsxs)("div", { children: [(0, jsx_runtime_1.jsx)("b", { children: s.current ? (0, lang_1.t)('This device') : (/iPhone|iPad/.test(s.agent) ? 'iOS' : /Android/.test(s.agent) ? 'Android' : /Windows/.test(s.agent) ? 'Windows' : /Macintosh/.test(s.agent) ? 'macOS' : 'Linux / Web') }), (0, jsx_runtime_1.jsxs)("small", { children: [(0, lang_1.day)(s.last_seen), " \u00B7 ", (0, lang_1.clock)(s.last_seen)] })] }), !s.current && (0, jsx_runtime_1.jsx)("button", { className: "text-button danger", onClick: () => submit(async () => { await (0, api_1.api)('/sessions/revoke', { token: s.token }); await loadSessions(); }), children: (0, lang_1.t)('End session') })] }, s.token)) });
+        return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Linked devices'), onClose: close, children: sessions.map(s => (0, jsx_runtime_1.jsxs)("div", { className: "session", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.MonitorSmartphone, { size: 22 }), (0, jsx_runtime_1.jsxs)("div", { children: [(0, jsx_runtime_1.jsx)("b", { children: s.current ? (0, lang_1.t)('This device') : (0, presence_1.shortDevice)(s.agent) }), (0, jsx_runtime_1.jsxs)("small", { children: [(0, lang_1.day)(s.last_seen), " \u00B7 ", (0, lang_1.clock)(s.last_seen)] })] }), !s.current && (0, jsx_runtime_1.jsx)("button", { className: "text-button danger", onClick: () => submit(async () => { await (0, api_1.api)('/sessions/revoke', { token: s.token }); await loadSessions(); }), children: (0, lang_1.t)('End session') })] }, s.token)) });
+    if (v.kind === 'security')
+        return (0, jsx_runtime_1.jsx)(common_1.Modal, { title: (0, lang_1.t)('Security alerts'), onClose: close, children: alerts.length === 0 ? (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('No security alerts') }) : alerts.map(a => (0, jsx_runtime_1.jsxs)("div", { className: "session", children: [(0, jsx_runtime_1.jsx)(lucide_react_1.MonitorSmartphone, { size: 22 }), (0, jsx_runtime_1.jsxs)("div", { children: [(0, jsx_runtime_1.jsxs)("b", { children: [(0, lang_1.t)('New device signed in'), " \u00B7 ", (0, presence_1.shortDevice)(a.agent)] }), (0, jsx_runtime_1.jsxs)("small", { children: [(0, lang_1.day)(a.created), " \u00B7 ", (0, lang_1.clock)(a.created)] })] })] }, a.id)) });
     if (v.kind === 'push') {
         const capable = !!(data.config.pushKey && 'Notification' in window && 'PushManager' in window && 'serviceWorker' in navigator && window.isSecureContext);
         return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: (0, lang_1.t)('Device notifications'), onClose: close, children: [(/iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) && !matchMedia('(display-mode: standalone)').matches && (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('On iPhone, use Share, Add to Home Screen, then open the installed app.') }), capable && Notification.permission === 'denied' && (0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('Allow notifications for this site in your browser or device settings.') }), capable ? (0, jsx_runtime_1.jsx)("button", { className: "primary", disabled: busy, onClick: () => submit(async () => {
@@ -76963,6 +78630,97 @@ function AccountDialog({ v }) {
     if (!target)
         return null;
     return (0, jsx_runtime_1.jsxs)(common_1.Modal, { title: target.name, onClose: close, children: [(0, jsx_runtime_1.jsx)("p", { children: (0, lang_1.t)('This ends the active sessions for this account.') }), (0, jsx_runtime_1.jsxs)("div", { className: "settings-group", children: [(0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.KeyRound, label: (0, lang_1.t)('Reset password'), onClick: () => submit(async () => { const r = await (0, api_1.api)('/admin/accounts/' + target.id, { action: 'reset' }); setResult({ username: target.username, password: r.password }); }) }), target.id !== data.me.id && (0, jsx_runtime_1.jsx)(common_1.Row, { icon: lucide_react_1.ShieldCheck, alert: !!target.enabled, label: (0, lang_1.t)(target.enabled ? 'Disable account' : 'Enable account'), onClick: () => submit(async () => { await (0, api_1.api)('/admin/accounts/' + target.id, { action: 'enabled', value: !target.enabled }); await refresh(); close(); }) })] })] });
+}
+
+},
+35:function(module,exports,__require){
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.AvatarCropper = AvatarCropper;
+const jsx_runtime_1 = __require(1);
+const react_1 = __importStar(__require(4));
+const lucide_react_1 = __require(16);
+const lang_1 = __require(17);
+function AvatarCropper({ file, onSave, onClose }) {
+    const canvas = (0, react_1.useRef)(null), image = (0, react_1.useRef)(null), points = (0, react_1.useRef)(new Map()), last = (0, react_1.useRef)(null);
+    const [zoom, setZoom] = (0, react_1.useState)(1), [offset, setOffset] = (0, react_1.useState)({ x: 0, y: 0 }), [rotation, setRotation] = (0, react_1.useState)(0);
+    const size = 512;
+    (0, react_1.useEffect)(() => { let alive = true; const url = URL.createObjectURL(file), img = new Image(); img.onload = () => { if (alive) {
+        image.current = img;
+        setZoom(1);
+        setOffset({ x: 0, y: 0 });
+    } }; img.src = url; return () => { alive = false; URL.revokeObjectURL(url); }; }, [file]);
+    (0, react_1.useEffect)(() => {
+        const ctx = canvas.current?.getContext('2d');
+        const img = image.current;
+        if (!ctx || !img)
+            return;
+        ctx.clearRect(0, 0, size, size);
+        ctx.save();
+        ctx.translate(size / 2 + offset.x, size / 2 + offset.y);
+        ctx.rotate(rotation * Math.PI / 180);
+        const base = size / Math.min(img.naturalWidth, img.naturalHeight) * zoom;
+        const turn = rotation % 180 !== 0, w = (turn ? img.naturalHeight : img.naturalWidth) * base, h = (turn ? img.naturalWidth : img.naturalHeight) * base;
+        // Never expose transparent canvas corners when the source image is moved.
+        ctx.translate(Math.max(-(w - size) / 2, Math.min((w - size) / 2, offset.x)) - offset.x, Math.max(-(h - size) / 2, Math.min((h - size) / 2, offset.y)) - offset.y);
+        ctx.drawImage(img, -img.naturalWidth * base / 2, -img.naturalHeight * base / 2, img.naturalWidth * base, img.naturalHeight * base);
+        ctx.restore();
+    }, [zoom, offset, rotation, image.current]);
+    function onPointerDown(e) { e.currentTarget.setPointerCapture(e.pointerId); points.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); last.current = null; }
+    function onPointerMove(e) {
+        if (!points.current.has(e.pointerId))
+            return;
+        const old = points.current.get(e.pointerId);
+        points.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const ps = [...points.current.values()];
+        if (ps.length === 1) {
+            const rect = canvas.current.getBoundingClientRect(), factor = size / rect.width;
+            setOffset(v => ({ x: Math.max(-size, Math.min(size, v.x + (e.clientX - old.x) * factor)), y: Math.max(-size, Math.min(size, v.y + (e.clientY - old.y) * factor)) }));
+        }
+        else if (ps.length >= 2) {
+            const dist = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y);
+            if (last.current?.distance)
+                setZoom(z => Math.max(1, Math.min(4, z * dist / last.current.distance)));
+            last.current = { x: 0, y: 0, distance: dist };
+        }
+    }
+    function stop(e) { points.current.delete(e.pointerId); last.current = null; }
+    function save() { const src = canvas.current; if (!src)
+        return; const out = document.createElement('canvas'); out.width = 512; out.height = 512; const cx = out.getContext('2d'); cx.drawImage(src, 0, 0, 512, 512); onSave({ name: 'avatar.jpg', type: 'image/jpeg', data: out.toDataURL('image/jpeg', 0.82).split(',')[1] }); }
+    return (0, jsx_runtime_1.jsx)("div", { className: "crop-veil", role: "dialog", "aria-modal": "true", "aria-label": (0, lang_1.t)('Adjust profile photo'), children: (0, jsx_runtime_1.jsxs)("div", { className: "crop-card", children: [(0, jsx_runtime_1.jsxs)("header", { children: [(0, jsx_runtime_1.jsx)("button", { "aria-label": (0, lang_1.t)('Cancel'), onClick: onClose, children: (0, jsx_runtime_1.jsx)(lucide_react_1.X, {}) }), (0, jsx_runtime_1.jsx)("strong", { children: (0, lang_1.t)('Adjust profile photo') }), (0, jsx_runtime_1.jsx)("button", { onClick: save, children: (0, jsx_runtime_1.jsx)(lucide_react_1.Check, {}) })] }), (0, jsx_runtime_1.jsxs)("div", { className: "crop-stage", children: [(0, jsx_runtime_1.jsx)("canvas", { ref: canvas, width: size, height: size, onPointerDown: onPointerDown, onPointerMove: onPointerMove, onPointerUp: stop, onPointerCancel: stop }), (0, jsx_runtime_1.jsx)("span", { className: "crop-circle" })] }), (0, jsx_runtime_1.jsxs)("label", { children: [(0, lang_1.t)('Zoom'), (0, jsx_runtime_1.jsx)("input", { type: "range", min: "1", max: "4", step: "0.01", value: zoom, onChange: e => setZoom(Number(e.target.value)) })] }), (0, jsx_runtime_1.jsxs)("div", { className: "crop-actions", children: [(0, jsx_runtime_1.jsxs)("button", { onClick: () => { setOffset({ x: 0, y: 0 }); setZoom(1); setRotation(0); }, children: [(0, jsx_runtime_1.jsx)(lucide_react_1.RotateCcw, { size: 17 }), (0, lang_1.t)('Reset')] }), (0, jsx_runtime_1.jsx)("button", { onClick: () => setRotation(r => (r + 90) % 360), children: (0, lang_1.t)('Rotate') }), (0, jsx_runtime_1.jsx)("button", { className: "primary", onClick: save, children: (0, lang_1.t)('Save') })] })] }) });
 }
 
 }};const __cache={};function __require(id){if(__cache[id])return __cache[id].exports;const m=__cache[id]={exports:{}};__modules[id](m,m.exports,__require);return m.exports;}__require(0);})();

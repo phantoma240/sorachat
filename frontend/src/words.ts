@@ -74,6 +74,7 @@ Choose a chat or start a new conversation.|یک گفتگو را انتخاب ک�
 No messages yet|هنوز پیامی نیست|لا توجد رسائل بعد
 Send the first message.|اولین پیام را بفرستید.|أرسل الرسالة الأولى.
 Type a message|پیامی بنویسید|اكتب رسالة
+Jump to latest message|رفتن به آخرین پیام|الانتقال إلى أحدث رسالة
 Send|ارسال|إرسال
 Attach|پیوست|إرفاق
 Emoji|ایموجی|رمز تعبيري
@@ -81,10 +82,35 @@ Camera|دوربین|الكاميرا
 Photo or video|عکس یا ویدیو|صورة أو فيديو
 Document|سند|مستند
 Photo|عکس|صورة
+Open photo|باز کردن عکس|فتح الصورة
+Photo viewer|نمایشگر عکس|عارض الصور
+Zoom in|بزرگ‌نمایی|تكبير
+Zoom out|کوچک‌نمایی|تصغير
+Reset zoom|اندازه اصلی|إعادة التكبير
+Download|دانلود|تنزيل
+Previous photo|عکس قبلی|الصورة السابقة
+Next photo|عکس بعدی|الصورة التالية
+Loading photo|در حال بارگذاری عکس|جارٍ تحميل الصورة
+Could not load photo|بارگذاری عکس ناموفق بود|تعذر تحميل الصورة
+Double tap or pinch to zoom|برای بزرگ‌نمایی دوبار لمس کنید یا دو انگشت را باز کنید|انقر مرتين أو باعد بين إصبعيك للتكبير
+Swipe to see more photos|برای دیدن عکس‌های بیشتر ورق بزنید|اسحب لرؤية المزيد من الصور
 Video|ویدیو|فيديو
 Voice message|پیام صوتی|رسالة صوتية
 Record voice|ضبط صدا|تسجيل صوتي
 Finish recording|پایان ضبط و ارسال|إنهاء التسجيل والإرسال
+Hold to record, slide up to lock|نگه دارید و برای قفل به بالا بکشید|اضغط باستمرار واسحب للأعلى للقفل
+Slide to cancel|برای لغو به چپ بکشید|اسحب إلى اليسار للإلغاء
+Delete recording|حذف ضبط|حذف التسجيل
+Pause recording|مکث ضبط|إيقاف التسجيل مؤقتًا
+Resume recording|ادامه ضبط|متابعة التسجيل
+Microphone access…|در انتظار دسترسی به میکروفون…|بانتظار إذن الميكروفون…
+Recording failed|ضبط صدا ناموفق بود|فشل التسجيل
+Hold to record longer|برای ضبط، دکمه را بیشتر نگه دارید|اضغط باستمرار مدة أطول للتسجيل
+Play voice message|پخش پیام صوتی|تشغيل الرسالة الصوتية
+Pause voice message|توقف پخش پیام صوتی|إيقاف الرسالة الصوتية مؤقتًا
+Seek voice message|جابجایی در پیام صوتی|التنقل في الرسالة الصوتية
+Playback speed|سرعت پخش|سرعة التشغيل
+Audio unavailable|پخش صدا در دسترس نیست|الصوت غير متاح
 Recording|در حال ضبط|جارٍ التسجيل
 Reply|پاسخ|رد
 Forward|بازارسال|إعادة توجيه
