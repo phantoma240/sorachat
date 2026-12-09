@@ -77397,7 +77397,7 @@ function Thread({ room, back, quoted }) {
                     setSeconds(0);
                     if (clip && clip.size) {
                         (0, voice_1.voiceFeedback)('finish');
-                        run(() => send(clip, 'voice-' + Date.now() + '.' + extension));
+                        run(() => send(clip, 'voice-' + Date.now() + '-' + Math.round(voiceElapsed.current) + 'ms.' + extension));
                     }
                     else if (!cancelRec.current && voiceElapsed.current < 300)
                         say((0, lang_1.t)('Hold to record longer'));
@@ -77621,7 +77621,9 @@ const lang_1 = __require(17);
 // This UI deliberately does not convert the playback stream to base64 or buffer
 // the complete clip before allowing Play.
 const BARS = 39;
-const waveformCache = new Map();
+// Preview peaks are intentionally stable. Unlike the previous implementation,
+// playing a message never downloads and decodes a SECOND copy of the audio.
+// The highlighted timeline and playhead are tied to the real media currentTime.
 const fallback = (key) => {
     let seed = 2166136261;
     for (const char of key)
@@ -77631,90 +77633,164 @@ const fallback = (key) => {
         return Math.max(.16, Math.min(.95, .18 + (seed / 4294967296) * .57 + Math.sin(i * .65) * .11));
     });
 };
-function amplitudes(buffer) {
-    const samples = buffer.getChannelData(0), stride = Math.max(1, Math.floor(samples.length / BARS));
-    const peaks = Array.from({ length: BARS }, (_, bar) => {
-        const begin = bar * stride, end = Math.min(samples.length, (bar + 1) * stride);
-        let peak = 0;
-        // Sample at most 180 values in each bucket, keeping analysis inexpensive.
-        for (let i = begin; i < end; i += Math.max(1, Math.ceil((end - begin) / 180)))
-            peak = Math.max(peak, Math.abs(samples[i]));
-        return peak;
-    });
-    const max = Math.max(.02, ...peaks);
-    return peaks.map(value => Math.max(.13, Math.min(1, Math.sqrt(value / max))));
-}
 function displayTime(seconds) {
     if (!Number.isFinite(seconds) || seconds < 0)
         return '0:00';
     const s = Math.floor(seconds);
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
+function clamp(value, max) { return Math.max(0, Math.min(value, max)); }
+function recordedDuration(name) {
+    const match = /^voice-\d+-(\d{3,9})ms\./i.exec(name);
+    return match ? Number(match[1]) / 1000 : 0;
+}
+function mediaDuration(element, recorded) {
+    if (Number.isFinite(element.duration) && element.duration > 0)
+        return element.duration;
+    if (recorded > 0)
+        return recorded;
+    const seekable = element.seekable;
+    try {
+        if (seekable.length) {
+            const end = seekable.end(seekable.length - 1);
+            if (Number.isFinite(end) && end > 0)
+                return end;
+        }
+    }
+    catch { }
+    return 0;
+}
 function VoicePlayer({ file }) {
     const url = '/api/files/' + encodeURIComponent(file.id);
     const audio = (0, react_1.useRef)(null);
     const playerToken = (0, react_1.useRef)(Symbol('voice-player'));
+    const recorded = recordedDuration(file.name);
     const [playing, setPlaying] = (0, react_1.useState)(false), [loading, setLoading] = (0, react_1.useState)(false);
-    const [duration, setDuration] = (0, react_1.useState)(0), [position, setPosition] = (0, react_1.useState)(0);
+    const [duration, setDuration] = (0, react_1.useState)(recorded), [position, setPosition] = (0, react_1.useState)(0);
     const [speed, setSpeed] = (0, react_1.useState)(1), [error, setError] = (0, react_1.useState)(false);
-    const [bars, setBars] = (0, react_1.useState)(() => waveformCache.get(file.id) || fallback(file.id));
-    const [analyze, setAnalyze] = (0, react_1.useState)(false);
-    const source = (0, react_1.useRef)(null);
-    const seekRef = (0, react_1.useRef)(false);
-    // Decode actual amplitudes only *after the first Play*, never on timeline load.
-    // A chat with dozens of voice messages must not fetch whole recordings just
-    // to draw preview bars. Playback remains native and starts independently.
+    const [preview, setPreview] = (0, react_1.useState)(null);
+    const [preload, setPreload] = (0, react_1.useState)(false);
+    const waveform = (0, react_1.useRef)(null);
+    const dragging = (0, react_1.useRef)(null);
+    const pendingSeek = (0, react_1.useRef)(null);
+    const probeStarted = (0, react_1.useRef)(false);
+    const probing = (0, react_1.useRef)(false);
+    const probeTimer = (0, react_1.useRef)(undefined);
+    const bars = react_1.default.useMemo(() => fallback(file.id), [file.id]);
+    // Metadata requests on every audio message were flooding the private media
+    // endpoint (and forcing Base64 decoding). Only nearby clips can preload.
     (0, react_1.useEffect)(() => {
-        const node = source.current;
-        if (!analyze || !node || waveformCache.has(file.id) || file.size > 2_000_000 || typeof IntersectionObserver === 'undefined')
+        const element = waveform.current;
+        if (!element)
             return;
-        const controller = new AbortController();
-        let context = null, disposed = false;
+        if (typeof IntersectionObserver === 'undefined') {
+            setPreload(true);
+            return;
+        }
         const observer = new IntersectionObserver(entries => {
-            if (!entries.some(x => x.isIntersecting))
-                return;
-            observer.disconnect();
-            const task = async () => {
-                try {
-                    const response = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
-                    if (!response.ok || disposed)
-                        return;
-                    const bytes = await response.arrayBuffer();
-                    if (disposed || typeof window.AudioContext === 'undefined')
-                        return;
-                    context = new AudioContext();
-                    const decoded = await context.decodeAudioData(bytes);
-                    if (disposed)
-                        return;
-                    const result = amplitudes(decoded);
-                    waveformCache.set(file.id, result);
-                    // Bound retained waveform metadata in long-lived sessions.
-                    if (waveformCache.size > 180)
-                        waveformCache.delete(waveformCache.keys().next().value);
-                    setBars(result);
-                }
-                catch { /* MediaRecorder codecs vary: fallback waveform is safe. */ }
-                finally {
-                    context?.close().catch(() => { });
-                }
-            };
-            // Do not compete with first paint or the initial audio metadata request.
-            const id = setTimeout(() => { if (!disposed)
-                void task(); }, 650);
-            timeout = id;
-        }, { rootMargin: '40px' });
-        let timeout;
-        observer.observe(node);
-        return () => { disposed = true; observer.disconnect(); clearTimeout(timeout); controller.abort(); context?.close().catch(() => { }); };
-    }, [analyze, file.id, file.size, url]);
+            if (entries.some(entry => entry.isIntersecting)) {
+                setPreload(true);
+                observer.disconnect();
+            }
+        }, { rootMargin: '100px' });
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [file.id]);
+    // Retain one active voice at a time, including when the chat is re-rendered.
     (0, react_1.useEffect)(() => {
         const stopOthers = (event) => {
             if (event.detail !== playerToken.current)
                 audio.current?.pause();
         };
         document.addEventListener('sorachat-voice-play', stopOthers);
-        return () => { document.removeEventListener('sorachat-voice-play', stopOthers); audio.current?.pause(); };
+        return () => { document.removeEventListener('sorachat-voice-play', stopOthers); clearTimeout(probeTimer.current); audio.current?.pause(); };
     }, [file.id]);
+    // timeupdate fires only a few times per second. A lightweight animation
+    // frame clock keeps the waveform moving smoothly even on longer recordings.
+    (0, react_1.useEffect)(() => {
+        if (!playing)
+            return;
+        let frame = 0, last = 0;
+        const tick = (now) => {
+            const element = audio.current;
+            if (!element || element.paused)
+                return;
+            if (now - last >= 45) {
+                last = now;
+                if (dragging.current === null)
+                    setPosition(element.currentTime);
+            }
+            frame = requestAnimationFrame(tick);
+        };
+        frame = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(frame);
+    }, [playing]);
+    function endProbe(element) {
+        if (!probing.current)
+            return;
+        probing.current = false;
+        clearTimeout(probeTimer.current);
+        if (element.paused) {
+            try {
+                element.currentTime = 0;
+            }
+            catch { }
+            setPosition(0);
+        }
+    }
+    function probeLegacyWebM(element) {
+        // Legacy MediaRecorder WebM files have no duration in their filename, and
+        // Chromium reports Infinity even after metadata is loaded. Seeking to the
+        // end once, *while paused*, discovers the real duration without another
+        // network download. Restore position immediately on durationchange.
+        if (recorded || probeStarted.current || !element.paused || Number.isFinite(element.duration) || !file.type.includes('webm'))
+            return;
+        probeStarted.current = true;
+        probing.current = true;
+        try {
+            element.currentTime = 1e9;
+        }
+        catch {
+            probing.current = false;
+            return;
+        }
+        probeTimer.current = setTimeout(() => endProbe(element), 800);
+    }
+    function refreshDuration(element) {
+        const seconds = mediaDuration(element, recorded);
+        if (seconds > 0) {
+            setDuration(seconds);
+            if (probing.current)
+                endProbe(element);
+        }
+        if (pendingSeek.current !== null && element.readyState >= 1) {
+            const target = pendingSeek.current;
+            pendingSeek.current = null;
+            try {
+                element.currentTime = target;
+            }
+            catch {
+                pendingSeek.current = target;
+            }
+        }
+    }
+    function commitSeek(value) {
+        const element = audio.current;
+        if (!element || duration <= 0)
+            return;
+        const target = clamp(value, duration);
+        setPosition(target);
+        if (element.readyState < 1) {
+            pendingSeek.current = target;
+            return;
+        }
+        try {
+            element.currentTime = target;
+        }
+        catch {
+            pendingSeek.current = target;
+        }
+    }
     async function toggle() {
         const element = audio.current;
         if (!element)
@@ -77723,12 +77799,16 @@ function VoicePlayer({ file }) {
             element.pause();
             return;
         }
+        // A user tap takes precedence over background metadata probing.
+        if (probing.current)
+            endProbe(element);
         setError(false);
         setLoading(true);
-        setAnalyze(true);
+        setPreload(true);
         document.dispatchEvent(new CustomEvent('sorachat-voice-play', { detail: playerToken.current }));
         try {
             element.playbackRate = speed;
+            // The play call stays inside the user gesture (important on iOS Safari).
             await element.play();
         }
         catch {
@@ -77737,23 +77817,80 @@ function VoicePlayer({ file }) {
             setLoading(false);
         }
     }
-    function seek(value) {
-        const element = audio.current;
-        if (!element || !Number.isFinite(element.duration) || element.duration <= 0)
-            return;
-        element.currentTime = Math.max(0, Math.min(element.duration, value));
-        setPosition(element.currentTime);
-    }
     function changeRate() {
         const next = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
         setSpeed(next);
         if (audio.current)
             audio.current.playbackRate = next;
     }
-    const progress = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
-    return (0, jsx_runtime_1.jsxs)("div", { className: "voice-player", ref: source, dir: "ltr", children: [(0, jsx_runtime_1.jsx)("audio", { ref: audio, src: url, preload: "metadata", onLoadedMetadata: e => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0), onDurationChange: e => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0), onTimeUpdate: e => { if (!seekRef.current)
-                    setPosition(e.currentTarget.currentTime); }, onPlay: () => { setPlaying(true); setLoading(false); setError(false); }, onPlaying: () => setLoading(false), onWaiting: () => setLoading(true), onPause: () => { setPlaying(false); setLoading(false); }, onEnded: () => { setPlaying(false); setPosition(0); if (audio.current)
-                    audio.current.currentTime = 0; }, onError: () => { setError(true); setLoading(false); setPlaying(false); } }), (0, jsx_runtime_1.jsx)("button", { className: "voice-play", type: "button", onClick: toggle, "aria-label": (0, lang_1.t)(playing ? 'Pause voice message' : 'Play voice message'), title: (0, lang_1.t)(playing ? 'Pause voice message' : 'Play voice message'), children: loading ? (0, jsx_runtime_1.jsx)("span", { className: "voice-buffering" }) : playing ? (0, jsx_runtime_1.jsx)(lucide_react_1.Pause, { size: 20, fill: "currentColor" }) : (0, jsx_runtime_1.jsx)(lucide_react_1.Play, { size: 20, fill: "currentColor" }) }), (0, jsx_runtime_1.jsxs)("div", { className: "voice-content", children: [(0, jsx_runtime_1.jsxs)("div", { className: "voice-waveform", style: { '--voice-progress': `${progress * 100}%` }, children: [(0, jsx_runtime_1.jsx)("div", { className: "voice-bars", "aria-hidden": "true", children: bars.map((height, i) => (0, jsx_runtime_1.jsx)("i", { style: { height: `${Math.round(4 + height * 24)}px`, background: i / BARS <= progress ? 'var(--accent)' : 'var(--muted)' } }, i)) }), (0, jsx_runtime_1.jsx)("input", { "aria-label": (0, lang_1.t)('Seek voice message'), type: "range", min: 0, max: Math.max(duration, .001), step: "0.01", value: Math.min(position, Math.max(duration, .001)), onPointerDown: () => { seekRef.current = true; }, onPointerUp: () => { seekRef.current = false; }, onChange: e => seek(Number(e.target.value)), disabled: !duration })] }), (0, jsx_runtime_1.jsxs)("div", { className: "voice-meta", children: [(0, jsx_runtime_1.jsx)("time", { children: displayTime(playing || position > 0 ? position : duration) }), (0, jsx_runtime_1.jsx)("span", { className: "voice-meta-caption", children: error ? (0, lang_1.t)('Audio unavailable') : (0, lang_1.t)('Voice message') }), (0, jsx_runtime_1.jsxs)("button", { type: "button", className: "voice-speed", onClick: changeRate, "aria-label": (0, lang_1.t)('Playback speed'), title: (0, lang_1.t)('Playback speed'), children: [speed, "\u00D7"] })] })] })] });
+    function pointerTime(event) {
+        const bounds = event.currentTarget.getBoundingClientRect();
+        return duration > 0 && bounds.width > 0 ? clamp((event.clientX - bounds.left) / bounds.width, 1) * duration : 0;
+    }
+    function onScrubStart(event) {
+        event.stopPropagation();
+        if (duration <= 0 || event.pointerType === 'mouse' && event.button !== 0)
+            return;
+        event.preventDefault();
+        dragging.current = event.pointerId;
+        try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+        }
+        catch { }
+        setPreview(pointerTime(event));
+    }
+    function onScrubMove(event) {
+        event.stopPropagation();
+        if (dragging.current === event.pointerId) {
+            event.preventDefault();
+            setPreview(pointerTime(event));
+        }
+    }
+    function onScrubEnd(event) {
+        event.stopPropagation();
+        if (dragging.current !== event.pointerId)
+            return;
+        const target = pointerTime(event);
+        dragging.current = null;
+        setPreview(null);
+        commitSeek(target);
+        try {
+            event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+        catch { }
+    }
+    function onScrubCancel(event) {
+        event.stopPropagation();
+        if (dragging.current === event.pointerId) {
+            dragging.current = null;
+            setPreview(null);
+        }
+    }
+    function onScrubKey(event) {
+        const increments = Math.max(1, Math.min(5, duration / 20));
+        let target;
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowDown')
+            target = (preview ?? position) - increments;
+        else if (event.key === 'ArrowRight' || event.key === 'ArrowUp')
+            target = (preview ?? position) + increments;
+        else if (event.key === 'Home')
+            target = 0;
+        else if (event.key === 'End')
+            target = duration;
+        else
+            return;
+        event.preventDefault();
+        event.stopPropagation();
+        commitSeek(target);
+    }
+    const shown = preview ?? position;
+    const progress = duration > 0 ? clamp(shown / duration, 1) : 0;
+    return (0, jsx_runtime_1.jsxs)("div", { className: "voice-player", dir: "ltr", children: [(0, jsx_runtime_1.jsx)("audio", { ref: audio, src: url, preload: preload ? 'metadata' : 'none', onLoadedMetadata: e => { refreshDuration(e.currentTarget); probeLegacyWebM(e.currentTarget); }, onDurationChange: e => refreshDuration(e.currentTarget), onCanPlay: e => { refreshDuration(e.currentTarget); setError(false); }, onTimeUpdate: e => { if (dragging.current === null && !probing.current)
+                    setPosition(e.currentTarget.currentTime); }, onPlay: () => { setError(false); }, onPlaying: () => { setPlaying(true); setLoading(false); setError(false); }, onWaiting: () => { if (!audio.current?.paused)
+                    setLoading(true); }, onSeeking: () => { if (!audio.current?.paused)
+                    setLoading(true); }, onSeeked: e => { if (dragging.current === null)
+                    setPosition(e.currentTarget.currentTime); setLoading(false); }, onPause: () => { setPlaying(false); setLoading(false); }, onEnded: () => { setPlaying(false); setLoading(false); setPosition(0); if (audio.current)
+                    audio.current.currentTime = 0; }, onError: () => { setError(true); setLoading(false); setPlaying(false); } }), (0, jsx_runtime_1.jsx)("button", { className: "voice-play", type: "button", onClick: toggle, "aria-label": (0, lang_1.t)(playing ? 'Pause voice message' : 'Play voice message'), title: (0, lang_1.t)(playing ? 'Pause voice message' : 'Play voice message'), children: loading ? (0, jsx_runtime_1.jsx)("span", { className: "voice-buffering" }) : playing ? (0, jsx_runtime_1.jsx)(lucide_react_1.Pause, { size: 20, fill: "currentColor" }) : (0, jsx_runtime_1.jsx)(lucide_react_1.Play, { size: 20, fill: "currentColor" }) }), (0, jsx_runtime_1.jsxs)("div", { className: "voice-content", children: [(0, jsx_runtime_1.jsxs)("div", { className: 'voice-waveform' + (duration > 0 ? ' can-seek' : ''), ref: waveform, style: { '--voice-progress': `${progress * 100}%` }, role: "slider", tabIndex: duration > 0 ? 0 : -1, "aria-disabled": duration <= 0, "aria-label": (0, lang_1.t)('Seek voice message'), "aria-valuemin": 0, "aria-valuemax": Math.max(0, Math.floor(duration)), "aria-valuenow": Math.floor(shown), "aria-valuetext": displayTime(shown), onPointerDown: onScrubStart, onPointerMove: onScrubMove, onPointerUp: onScrubEnd, onPointerCancel: onScrubCancel, onKeyDown: onScrubKey, onClick: event => event.stopPropagation(), onContextMenu: event => event.stopPropagation(), children: [(0, jsx_runtime_1.jsx)("div", { className: "voice-bars", "aria-hidden": "true", children: bars.map((height, i) => (0, jsx_runtime_1.jsx)("i", { style: { height: `${Math.round(4 + height * 24)}px` } }, i)) }), (0, jsx_runtime_1.jsx)("div", { className: "voice-wave-fill", "aria-hidden": "true", children: (0, jsx_runtime_1.jsx)("div", { className: "voice-bars", children: bars.map((height, i) => (0, jsx_runtime_1.jsx)("i", { style: { height: `${Math.round(4 + height * 24)}px` } }, i)) }) }), progress > 0 && (0, jsx_runtime_1.jsx)("span", { className: "voice-playhead", "aria-hidden": "true" })] }), (0, jsx_runtime_1.jsxs)("div", { className: "voice-meta", children: [(0, jsx_runtime_1.jsx)("time", { children: displayTime(playing || loading || shown > 0 ? shown : duration) }), (0, jsx_runtime_1.jsx)("span", { className: "voice-meta-caption", children: error ? (0, lang_1.t)('Audio unavailable') : loading ? (0, lang_1.t)('Loading…') : (0, lang_1.t)('Voice message') }), (0, jsx_runtime_1.jsxs)("button", { type: "button", className: "voice-speed", onClick: changeRate, "aria-label": (0, lang_1.t)('Playback speed'), title: (0, lang_1.t)('Playback speed'), children: [speed, "\u00D7"] })] })] })] });
 }
 function LiveVoiceWaveform({ stream, paused }) {
     const canvas = (0, react_1.useRef)(null);

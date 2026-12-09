@@ -73,6 +73,36 @@ function mediaBytes(req,res,buffer,mimeType,name) {
   }
   res.setHeader('Content-Length',end-start+1);res.end(req.method==='HEAD'?undefined:buffer.subarray(start,end+1));
 }
+// Audio requests from mobile media elements frequently use small byte ranges.
+// Decode only the requested aligned Base64 slice, rather than allocating a
+// complete decoded recording on every seek or initial metadata request.
+// Authorization is still checked by getFile on EVERY request.
+function mediaEncodedAudio(req,res,encoded,size,mimeType,name){
+  const length=Number(size);
+  res.setHeader('Content-Type',mimeType);
+  res.setHeader('Cache-Control','private, no-store');
+  res.setHeader('Accept-Ranges','bytes');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; sandbox");
+  if(name)res.setHeader('Content-Disposition',"inline; filename*=UTF-8''"+encodeURIComponent(name).replace(/'/g,'%27'));
+  let start=0,end=length-1;
+  if(req.headers.range){
+    const m=/^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+    if(!m||(!m[1]&&!m[2])){res.writeHead(416,{'Content-Range':'bytes */'+length});return res.end();}
+    start=m[1]?Number(m[1]):Math.max(0,length-Number(m[2]));
+    end=m[1]&&m[2]?Math.min(Number(m[2]),end):end;
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start>end||start>=length){res.writeHead(416,{'Content-Range':'bytes */'+length});return res.end();}
+    res.statusCode=206;
+    res.setHeader('Content-Range',`bytes ${start}-${end}/${length}`);
+  }
+  res.setHeader('Content-Length',end-start+1);
+  if(req.method==='HEAD')return res.end();
+  const alignedStart=Math.floor(start/3)*3;
+  const alignedEnd=Math.min(length,Math.ceil((end+1)/3)*3);
+  const b64Start=(alignedStart/3)*4;
+  const b64End=Math.ceil(alignedEnd/3)*4;
+  const raw=Buffer.from(encoded.slice(b64Start,b64End),'base64');
+  res.end(raw.subarray(start-alignedStart,start-alignedStart+(end-start+1)));
+}
 function pictureResponse(req,res,value){
   if(!value)problem(404,'missing');
   const [head,data]=value.split(',');mediaBytes(req,res,Buffer.from(data,'base64'),head.slice(5,-7));
@@ -105,7 +135,9 @@ async function handler(req,res) {
       if(p==='/api/sessions')return result(res,await read(db=>db.all('SELECT token,agent,last_seen,CASE WHEN token=? THEN 1 ELSE 0 END AS current FROM sessions WHERE person=? AND expires>? ORDER BY last_seen DESC',token,id,Date.now())));
       if(p==='/api/security-alerts')return result(res,await read(db=>db.all('SELECT id,agent,created,seen FROM security_alerts WHERE person=? AND session_token=? ORDER BY created DESC LIMIT 50',id,token)));
       if(p.startsWith('/api/files/')){
-        const f=await getFile(id,p.slice(11),token);return mediaBytes(req,res,Buffer.from(f.encoded,'base64'),f.mime,f.name);
+        const f=await getFile(id,p.slice(11),token);return f.mime.startsWith('audio/')
+          ?mediaEncodedAudio(req,res,f.encoded,f.size,f.mime,f.name)
+          :mediaBytes(req,res,Buffer.from(f.encoded,'base64'),f.mime,f.name);
       }
       if(p.startsWith('/api/avatar/')){
         const a=await read(db=>db.one('SELECT avatar FROM people WHERE id=?',p.slice(12)));return pictureResponse(req,res,a?.avatar);

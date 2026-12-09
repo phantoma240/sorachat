@@ -298,7 +298,7 @@ export function Thread({room,back,quoted}:{room:Room;back:()=>void;quoted:Messag
           voiceLockedRef.current=false;setVoiceLocked(false);
           voicePausedRef.current=false;setVoicePaused(false);
           setVoiceStream(null);setSeconds(0);
-          if(clip&&clip.size){voiceFeedback('finish');run(()=>send(clip,'voice-'+Date.now()+'.'+extension));}
+          if(clip&&clip.size){voiceFeedback('finish');run(()=>send(clip,'voice-'+Date.now()+'-'+Math.round(voiceElapsed.current)+'ms.'+extension));}
           else if(!cancelRec.current&&voiceElapsed.current<300)say(t('Hold to record longer'));
         }
       };

@@ -137,6 +137,30 @@ test('SoraChat using real HTTP, WebSocket and temporary SQLite', {timeout:60000}
     assert.equal((await raw(alice)).status,404);assert.equal((await raw(bob)).status,200);
     await api(bob,'/messages/'+(await history(bob,saved))[0].id,{action:'hide'});assert.equal((await raw(bob)).status,404);
   });
+  await t.test('audio seeking streams exact authorized byte ranges without full decoding',async()=>{
+    const bytes=Buffer.from(Array.from({length:8197},(_,i)=>(i*31+17)%256));
+    const sent=await post(alice,room,'',{file:{name:'voice-1765319999000-2600ms.webm',type:'audio/webm',data:bytes.toString('base64')}});
+    const voice=(await history(alice,room)).find(m=>m.id===sent.id).file.id;
+    const request=(actor,range,method='GET')=>fetch(url+'/api/files/'+voice,{method,headers:{Cookie:actor.cookie,...(range?{Range:range}:{})}});
+    for(const [range,start,end] of [['bytes=0-0',0,0],['bytes=1-3',1,3],['bytes=3-106',3,106],['bytes=1000-1999',1000,1999],['bytes=8190-',8190,8196],['bytes=-17',8180,8196]]){
+      const response=await request(bob,range);
+      assert.equal(response.status,206,range);
+      assert.equal(response.headers.get('content-range'),`bytes ${start}-${end}/${bytes.length}`);
+      assert.equal(Number(response.headers.get('content-length')),end-start+1);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes.subarray(start,end+1),range);
+    }
+    const whole=await request(bob);
+    assert.equal(whole.status,200);
+    assert.deepEqual(Buffer.from(await whole.arrayBuffer()),bytes);
+    const head=await request(bob,'bytes=45-58','HEAD');
+    assert.equal(head.status,206);
+    assert.equal(Number(head.headers.get('content-length')),14);
+    assert.equal((await head.arrayBuffer()).byteLength,0);
+    assert.equal((await request(bob,'bytes=999999-')).status,416);
+    assert.equal((await request(bob,'bytes=not-a-range')).status,416);
+    assert.equal((await request(cara,'bytes=0-3')).status,404);
+    assert.equal((await request(alice,'bytes=0-3')).headers.get('cache-control'),'private, no-store');
+  });
   await t.test('group membership, private lists, communities and per-user filters',async()=>{
     group=(await api(alice,'/rooms',{kind:'group',title:'Pilot group',members:[bob.id,cara.id]},201)).id;
     const sent=await post(cara,group,'Group hello');assert.equal((await history(bob,group))[0].id,sent.id);
