@@ -399,3 +399,115 @@ html,body,#root{max-width:100%;overflow-x:clip}
   .bubble:has(> .bubble-body) .forwarded,
   .bubble:has(> .bubble-body) blockquote{text-align:start;}
 }
+
+/* Immersive WhatsApp-like gallery, kept outside the app root so background
+   dialogs cannot trap taps or scroll. All controls remain reachable by keyboard. */
+.sora-photo-viewer{background:#111213;color:#f5f5f5;--pv-panel:#1d1e20;--pv-hint:#aaaeb1;--pv-border:#ffffff1a;animation:sora-photo-appear .15s ease-out}
+.sora-pv-header{z-index:5;display:flex;align-items:center;gap:12px;min-height:77px;flex-shrink:0;padding:calc(10px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 10px max(16px,env(safe-area-inset-left,0px));background:#18191b;border-bottom:1px solid #ffffff0c}
+.sora-pv-tool{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:50%;color:#e6e8e8;background:transparent;transition:background .16s ease,transform .12s ease;cursor:pointer}
+.sora-pv-tool:hover,.sora-pv-tool.is-active{background:#ffffff1e}
+.sora-pv-tool:active{transform:scale(.94)}
+.sora-pv-tool.is-active{color:#e8c86d}
+.sora-pv-tool:disabled{opacity:.3}
+.sora-pv-identity{display:flex;align-items:center;gap:11px;flex:1;min-width:0}
+.sora-pv-identity .avatar{width:39px;height:39px}
+.sora-pv-identity>span:last-child{min-width:0;display:flex;flex-direction:column;gap:2px;line-height:1.35;text-align:start}
+.sora-pv-identity b{font-size:14px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sora-pv-identity small{font-size:12px;color:#a9afb2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sora-pv-desktop-actions,.sora-pv-mobile-actions{display:flex;align-items:center;gap:4px}
+.sora-pv-mobile-actions{display:none}
+.sora-pv-search{position:absolute;top:76px;z-index:7;right:12px;width:min(380px,calc(100% - 24px));display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--pv-border);background:#292c2d;border-radius:14px;box-shadow:0 12px 30px #0007}
+.sora-pv-search input{flex:1;min-width:0;background:transparent;border:0;color:white;outline:none}
+.sora-photo-stage{background:#111213;cursor:zoom-in}
+.sora-photo-stage img{max-width:100%;max-height:100%;box-shadow:none}
+.sora-photo-nav{background:#08090bc5;border:0;width:38px;height:38px}
+.sora-photo-nav:hover:not(:disabled){background:#303235}
+.sora-photo-nav.previous{left:clamp(10px,3vw,48px)}
+.sora-photo-nav.next{right:clamp(10px,3vw,48px)}
+.sora-pv-caption{z-index:3;max-height:90px;overflow:auto;text-align:center;padding:8px 15px;color:#e3e5e5;font-size:13px;background:#141517a6;unicode-bidi:plaintext}
+.sora-pv-bottom{z-index:4;display:flex;flex-direction:column;gap:0;align-items:center;padding:6px 12px calc(7px + env(safe-area-inset-bottom,0px));flex:0 0 auto;background:linear-gradient(180deg,#14151700,#141517de 38%);min-height:52px}
+.sora-pv-filmstrip{display:flex;align-items:center;justify-content:flex-start;gap:6px;max-width:min(750px,calc(100vw - 120px));padding:3px 4px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-snap-type:x proximity}
+.sora-pv-filmstrip::-webkit-scrollbar{display:none}
+.sora-pv-thumb{width:47px;height:55px;flex:0 0 47px;padding:2px;border:2px solid transparent;border-radius:5px;overflow:hidden;scroll-snap-align:center;opacity:.65;transition:opacity .15s,border .15s}
+.sora-pv-thumb[aria-current=true]{border-color:#28ba6c;opacity:1}
+.sora-pv-thumb img{height:100%;width:100%;object-fit:cover;border-radius:2px}
+.sora-pv-mobile-reply,.sora-pv-mobile-shortcuts{display:none}
+.sora-pv-status{height:12px;color:#adb2b4;font-size:10px;font-variant-numeric:tabular-nums}
+.sora-photo-overlay{position:absolute;inset:0;z-index:20;display:flex;align-items:flex-start;justify-content:flex-end;pointer-events:none}
+.sora-pv-scrim{position:absolute;inset:0;width:100%;height:100%;background:#0007;pointer-events:auto;border:0;border-radius:0}
+.sora-pv-menu{position:relative;z-index:2;pointer-events:auto;width:min(370px,calc(100vw - 20px));max-height:calc(100dvh - 125px);margin:80px 20px 0 0;background:#222426;border:1px solid #ffffff18;box-shadow:0 12px 60px #0009;border-radius:18px;overflow:auto;color:white}
+.sora-pv-menu-top{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:15px 16px 10px;border-bottom:1px solid #ffffff15}
+.sora-pv-menu-top>div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.sora-pv-menu-top b{font-size:15px}
+.sora-pv-menu-top small{font-size:11px;color:#afb5b5;max-width:275px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sora-pv-menu-top>button{width:33px;height:33px;border-radius:50%;display:grid;place-items:center}
+.sora-pv-menu-items{padding:9px;display:grid;gap:3px}
+.sora-pv-menu-items>button{display:flex;align-items:center;gap:13px;min-height:44px;text-align:start;color:white;font-size:14px;padding:8px 13px;border-radius:10px}
+.sora-pv-menu-items>button:hover,.sora-pv-menu-top>button:hover{background:#ffffff18}
+.sora-pv-menu-items>button:disabled{opacity:.3}
+.sora-pv-menu-items .danger{color:#ff737b!important}
+.sora-pv-react-options{padding:16px;display:flex;flex-wrap:wrap;justify-content:center;gap:7px}
+.sora-pv-react-options button{font-size:24px;width:50px;height:50px;border-radius:50%;transition:background .15s,transform .15s}
+.sora-pv-react-options button:hover{background:#ffffff23;transform:scale(1.1)}
+.sora-pv-share-preview{display:flex;align-items:center;gap:12px;padding:8px 12px 14px;border-bottom:1px solid #ffffff1a;color:#c5c6c6;font-size:12px}
+.sora-pv-share-preview img{width:50px;height:54px;object-fit:cover;border-radius:6px}
+.sora-pv-editor{padding:15px;display:flex;flex-direction:column;gap:13px}
+.sora-pv-editor p{font-size:12px;color:#bbc1c0}
+.sora-pv-editor-preview{min-height:190px;height:29dvh;display:grid;place-items:center;overflow:hidden;background:#101112;border-radius:10px}
+.sora-pv-editor-preview img{max-width:82%;max-height:82%;object-fit:contain;transition:transform .18s}
+.sora-pv-editor-tools{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
+.sora-pv-editor-tools button{display:flex;align-items:center;gap:5px;padding:9px;border-radius:10px;background:#353839;font-size:12px;color:white}
+.sora-pv-editor-tools button[aria-pressed=true]{background:#226344}
+.sora-pv-editor-save{display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 12px;background:#28b36d;color:#062914;border-radius:12px;font-weight:650}
+.sora-photo-viewer :is(button,input):focus-visible{outline:2px solid #74dfaf;outline-offset:2px}
+.sora-photo-message-highlight{animation:sora-photo-message-pulse 1.8s ease-out}
+@keyframes sora-photo-message-pulse{0%,30%{outline:3px solid #36d88c;outline-offset:4px}100%{outline:3px solid transparent;outline-offset:4px}}
+@media (max-width:760px), (orientation:landscape) and (max-height:600px) and (pointer:coarse){
+  .sora-photo-viewer{background:#070707}
+  .sora-pv-header{min-height:71px;padding:calc(9px + env(safe-area-inset-top,0px)) max(12px,env(safe-area-inset-right,0px)) 8px max(12px,env(safe-area-inset-left,0px));background:#090909;border:0;gap:7px}
+  .sora-pv-tool{width:43px;height:43px;background:#262628b0}
+  .sora-pv-back{width:43px;height:43px;background:#242527b8}
+  .sora-pv-identity{justify-content:center;text-align:center;gap:0}
+  .sora-pv-identity .avatar{display:none}
+  .sora-pv-identity>span:last-child{text-align:center}
+  .sora-pv-identity b{font-size:16px}
+  .sora-pv-identity small{font-size:12px}
+  .sora-pv-desktop-actions{display:none}
+  .sora-pv-mobile-actions{display:flex;gap:5px}
+  .sora-photo-stage{background:#050505}
+  .sora-photo-stage img{max-width:100%;max-height:100%;box-shadow:none}
+  .sora-photo-nav{display:none}
+  .sora-pv-caption{max-height:60px;font-size:12px}
+  .sora-pv-bottom{background:linear-gradient(180deg,#14141408,#0f0f0ff2 24%);width:100%;min-height:155px;padding:4px max(12px,env(safe-area-inset-right,0px)) calc(7px + env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-left,0px))}
+  .sora-pv-filmstrip{width:100%;max-width:100%;height:49px;gap:4px;padding:2px 6px;justify-content:flex-start}
+  .sora-pv-thumb{width:45px;height:44px;flex-basis:45px}
+  .sora-pv-mobile-reply{display:block;width:100%;margin-top:5px}
+  .sora-pv-mobile-reply form{display:flex;align-items:center;gap:5px;height:49px;border:1px solid #ffffff24;background:#5b5757b8;border-radius:30px;padding:3px 7px 3px 17px}
+  .sora-pv-mobile-reply input{color:white;flex:1;min-width:0;background:transparent;border:0;font-size:15px;outline:0}
+  .sora-pv-mobile-reply input::placeholder{color:#e1dddd}
+  .sora-pv-mobile-reply button{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:#fff}
+  .sora-pv-placeholder{display:block;min-height:12px;text-align:center;font-size:11px;color:#a8ada9}
+  .sora-pv-mobile-shortcuts{display:flex;align-items:center;justify-content:space-around;gap:8px;width:100%;padding-top:7px}
+  .sora-pv-mobile-shortcuts .sora-pv-tool{width:54px;height:46px;background:#202021d9;border-radius:22px}
+  .sora-pv-mobile-shortcuts .sora-pv-tool:hover{background:#353638}
+  .sora-pv-status{height:0;overflow:hidden}
+  .sora-pv-menu{align-self:flex-end;margin:0 0 env(safe-area-inset-bottom,0px);width:100%;max-height:86dvh;border-radius:24px 24px 0 0;padding-bottom:12px;background:#202021;border-bottom:0}
+  .sora-photo-overlay{align-items:flex-end;justify-content:center}
+  .sora-pv-menu-items{padding:9px 13px}
+  .sora-pv-menu-items>button{min-height:51px;font-size:15px;border-bottom:1px solid #ffffff0d}
+  .sora-pv-react-options button{font-size:27px}
+  .sora-pv-search{top:calc(72px + env(safe-area-inset-top,0px));right:8px;width:calc(100% - 16px)}
+}
+@media (orientation:landscape) and (max-height:540px) and (pointer:coarse){
+  .sora-pv-header{min-height:49px;padding-top:max(3px,env(safe-area-inset-top,0px));padding-bottom:3px}
+  .sora-pv-bottom{min-height:100px;padding-bottom:max(3px,env(safe-area-inset-bottom,0px))}
+  .sora-pv-filmstrip{height:35px}.sora-pv-thumb{height:31px;width:34px;flex-basis:34px}
+  .sora-pv-mobile-reply form{height:38px}.sora-pv-mobile-reply button{height:31px}
+  .sora-pv-mobile-shortcuts{padding-top:3px}.sora-pv-mobile-shortcuts .sora-pv-tool{height:28px}
+}
+@media (prefers-reduced-motion:reduce){.sora-pv-thumb,.sora-pv-tool,.sora-pv-react-options button,.sora-photo-message-highlight{animation:none;transition:none}}
+
+/* WhatsApp desktop has a single X at the right; the mobile header uses Back. */
+@media (min-width:761px) and not ((orientation:landscape) and (max-height:600px) and (pointer:coarse)){
+  .sora-pv-header>.sora-pv-back{display:none}
+}

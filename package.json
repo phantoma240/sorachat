@@ -10,7 +10,7 @@
     "start": "node server/main.mjs",
     "build": "node frontend/build-portable.mjs",
     "accounts": "node scripts/account.mjs",
-    "test": "node --test tests/integration.mjs tests/push.mjs"
+    "test": "node --test tests/integration.mjs tests/push.mjs tests/voice-queue.mjs"
   },
   "dependencies": {
     "@netlify/database": "2.0.3",

@@ -1,6 +1,7 @@
 import {StoryViewer} from './StoryViewer';
 import {encodeFile} from './api';
 import {AvatarViewer} from './AvatarViewer';
+import {PhotoViewer} from './PhotoViewer';
 import React,{useEffect,useRef,useState} from 'react';
 import {Archive,ArrowDownToLine,Check,CircleHelp,Copy,Ellipsis,FileText,Folder,Forward,Heart,Image,Info,Link,MessageCircle,Paperclip,Pencil,Phone,Pin,Plus,Radio,Reply,Search,Send,Shield,Star,Trash2,UserRound,UsersRound,VolumeX,X} from 'lucide-react';
 import {api,smallPhoto} from './api';
@@ -90,8 +91,28 @@ function Actions({v}:{v:Dialog}){
   return <Modal title={t('Options')} onClose={close}><div className="message-action-menu"><div className="react-strip">{reactionSet.map(e=><button key={e} onClick={()=>act('react',m.reactions.some(x=>x.person===data.me.id&&x.emoji===e)?'':e)}>{e}</button>)}</div><div className="settings-group">{(r.kind!=='channel'||r.owner===data.me.id)&&<Row icon={Reply} label={t('Reply')} onClick={()=>openRoom(r.id,m)}/>}<Row icon={Forward} label={t('Forward')} onClick={()=>dialog({kind:'forward',message:m})}/>{m.body&&<Row icon={Copy} label={t('Copy')} onClick={()=>run(async()=>{await navigator.clipboard.writeText(m.body);close();say(t('Copied'));})}/>}<Row icon={Star} label={t(m.starred?'Unstar':'Star')} onClick={()=>act('star',!m.starred)}/><Row icon={Info} label={t('Message info')} onClick={()=>dialog({kind:'message-info',message:m})}/>{m.sender===data.me.id&&<Row icon={Pencil} label={t('Edit')} onClick={()=>dialog({kind:'edit',message:m})}/>}<Row alert icon={Trash2} label={t('Delete')} onClick={()=>dialog({kind:'delete',message:m})}/></div></div></Modal>;
 }
 function Gallery({v}:{v:Dialog}){
-  const {data,dialog,revision,run}=useApp(),[mode,setMode]=useState('media'),[q,setQ]=useState(''),[items,setItems]=useState<Message[]>([]),[more,setMore]=useState(false);
+  const {data,dialog,revision,run,openRoom}=useApp();
+  const [mode,setMode]=useState('media'),[q,setQ]=useState(''),[items,setItems]=useState<Message[]>([]),[more,setMore]=useState(false);
+  const [openedPhoto,setOpenedPhoto]=useState<string|null>(null);
   const query=(before=0)=>(v.kind==='starred'?'/starred?':'/messages?room='+v.id+'&')+(v.kind==='gallery'?'gallery='+mode:'search='+encodeURIComponent(q))+(before?'&before='+before:'');
   useEffect(()=>{let alive=true;run(async()=>{const d=await api(query());if(alive){setItems(d.items.reverse());setMore(d.more);}});return()=>{alive=false;};},[mode,q,revision,v.kind]);
-  return <Modal title={t(v.kind==='starred'?'Starred messages':v.kind==='gallery'?'Media, docs and links':'Search messages')} onClose={()=>dialog(null)} wide={v.kind==='gallery'}>{v.kind==='gallery'?<div className="gallery-tabs">{['media','docs','links'].map(s=><button className={s===mode?'selected':''} key={s} onClick={()=>setMode(s)}>{t(s[0].toUpperCase()+s.slice(1))}</button>)}</div>:<SearchBox value={q} change={setQ} label="Search messages"/>}<div className={v.kind==='gallery'&&mode==='media'?'gallery-grid':'result-list'}>{items.map(m=><div key={m.id} className="result-item">{m.file&&<MediaFile file={m.file}/>}<p dir="auto"><LinkedText text={m.body}/></p><button className="text-button" onClick={()=>dialog({kind:'message',message:m})}>{data.people.find(p=>p.id===m.sender)?.name} · {day(m.created)}</button></div>)}</div>{!items.length&&<Empty title={v.kind==='starred'?'No starred messages':'No results'}/>} {more&&<button className="text-button" onClick={()=>run(async()=>{const d=await api(query(items.at(-1)?.seq));setItems(old=>[...old,...d.items.reverse()]);setMore(d.more);})}>{t('Show more')}</button>}</Modal>;
+  const photos=items.filter(m=>!m.deleted&&m.file?.type.startsWith('image/')).map(m=>({
+    id:m.file!.id,file:m.file!,sender:data.people.find(p=>p.id===m.sender)?.name||data.me.name,senderId:m.sender,created:m.created,message:m
+  }));
+  return <>
+    <Modal title={t(v.kind==='starred'?'Starred messages':v.kind==='gallery'?'Media, docs and links':'Search messages')} onClose={()=>dialog(null)} wide={v.kind==='gallery'}>
+      {v.kind==='gallery'?<div className="gallery-tabs">{['media','docs','links'].map(s=><button className={s===mode?'selected':''} key={s} onClick={()=>setMode(s)}>{t(s[0].toUpperCase()+s.slice(1))}</button>)}</div>:<SearchBox value={q} change={setQ} label="Search messages"/>}
+      <div className={v.kind==='gallery'&&mode==='media'?'gallery-grid':'result-list'}>{items.map(m=><div key={m.id} className="result-item">
+        {m.file&&<MediaFile file={m.file} messageId={m.id} onPhotoOpen={setOpenedPhoto}/>}<p dir="auto"><LinkedText text={m.body}/></p>
+        <button className="text-button" onClick={()=>dialog({kind:'message',message:m})}>{data.people.find(p=>p.id===m.sender)?.name} · {day(m.created)}</button>
+      </div>)}</div>
+      {!items.length&&<Empty title={v.kind==='starred'?'No starred messages':'No results'}/>}
+      {more&&<button className="text-button" onClick={()=>run(async()=>{const d=await api(query(items.at(-1)?.seq));setItems(old=>[...old,...d.items.reverse()]);setMore(d.more);})}>{t('Show more')}</button>}
+    </Modal>
+    {openedPhoto&&<PhotoViewer photos={photos} initialId={openedPhoto} close={()=>setOpenedPhoto(null)}
+      onGoToMessage={id=>{const target=items.find(m=>m.file?.id===id||m.id===id);
+        setOpenedPhoto(null);dialog(null);
+        if(target){try{sessionStorage.setItem('sora-photo-focus',JSON.stringify({room:target.room,id:target.id,seq:target.seq}));}catch{}openRoom(target.room);}
+      }}/>}
+  </>;
 }

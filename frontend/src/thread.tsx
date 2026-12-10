@@ -4,19 +4,20 @@ import {api,encodeFile,errorText} from './api';
 import {t,count,clock,day} from './lang';
 import {Avatar,Empty,IconButton,RoomAvatar,roomName,roomPerson,useApp,isMobile,mobileLayoutQuery} from './common';
 import {resizeMessageComposer} from './composer';
-import {LiveVoiceWaveform,VoicePlayer,unlockVoiceFeedback,voiceFeedback} from './voice';
+import {LiveVoiceWaveform,VoicePlayer,unlockVoiceFeedback,voiceFeedback,voiceEngine} from './voice';
+import {makeVoiceQueue} from './voiceQueue';
 import {PhotoViewer} from './PhotoViewer';
 import {presenceText,memberJoinText} from './presence';
 import type {Message,Room} from './model';
 export const reactionSet=['👍','❤️','😂','😮','😢','🙏','🎉','🔥','👏','💚'];
 export const messageLabel=(m:Pick<Message,'body'|'deleted'|'file'>)=>m.deleted?t('This message was deleted'):m.body||(m.file?t(m.file.type.startsWith('image/')?'Photo':m.file.type.startsWith('audio/')?'Voice message':m.file.type.startsWith('video/')?'Video':'Document'):'');
 export function LinkedText({text}:{text:string}){return <>{text.split(/(https?:\/\/[^\s<>]+)/gi).map((part,i)=>/^https?:\/\//i.test(part)?<a key={i} href={part} target="_blank" rel="noopener noreferrer">{part}</a>:<React.Fragment key={i}>{part}</React.Fragment>)}</>;}
-export function MediaFile({file,onPhotoOpen}:{file:NonNullable<Message['file']>;onPhotoOpen?:(id:string)=>void}){
+export function MediaFile({file,messageId,onPhotoOpen}:{file:NonNullable<Message['file']>;messageId?:string;onPhotoOpen?:(id:string)=>void}){
   const [standalone,setStandalone]=useState(false);
   const url='/api/files/'+file.id;
   if(file.type.startsWith('image/'))return <><button type="button" className="media-image" aria-label={t('Open photo')} title={t('Open photo')} onClick={()=>onPhotoOpen?onPhotoOpen(file.id):setStandalone(true)}><img src={url} alt={file.name} loading="lazy"/></button>{standalone&&<PhotoViewer photos={[{id:file.id,file}]} initialId={file.id} close={()=>setStandalone(false)}/>}</>;
   if(file.type.startsWith('video/'))return <video className="media-video" controls playsInline preload="metadata" src={url}/>;
-  if(file.type.startsWith('audio/'))return /^voice-/i.test(file.name)?<VoicePlayer file={file}/>:<audio className="media-audio" controls preload="metadata" src={url}/>;
+  if(file.type.startsWith('audio/'))return /^voice-/i.test(file.name)?<VoicePlayer file={file} messageId={messageId}/>:<audio className="media-audio" controls preload="metadata" src={url}/>;
   return <a className="doc-file" href={url} download={file.name}><FileText size={28}/><span><b>{file.name}</b><small>{count(Math.ceil(file.size/1024))} KB</small></span><ArrowDownToLine size={17}/></a>;
 }
 function Bubble({m,group,open,onPhotoOpen,delivery}:{m:Message;group:boolean;open:()=>void;onPhotoOpen:(id:string)=>void;delivery?:'sending'|'sent'|'failed'}){
@@ -30,7 +31,7 @@ function Bubble({m,group,open,onPhotoOpen,delivery}:{m:Message;group:boolean;ope
     {group&&!mine&&<b className="sender-name">{name(m.sender)}</b>}
     {m.forwarded&&!m.deleted&&<small className="forwarded"><Forward size={13}/>{t('Forwarded')}</small>}
     {m.quote&&!m.deleted&&<blockquote><b>{name(m.quote.sender)}</b><span dir="auto">{m.quote.deleted?t('This message was deleted'):m.quote.body||t('Document')}</span></blockquote>}
-    {m.file&&<MediaFile file={m.file} onPhotoOpen={id=>{if(longPressed.current){longPressed.current=false;return;}onPhotoOpen(id);}}/>}
+    {m.file&&<MediaFile file={m.file} messageId={m.id} onPhotoOpen={id=>{if(longPressed.current){longPressed.current=false;return;}onPhotoOpen(id);}}/>}
     {m.deleted?<i className="deleted"><Ban size={15}/>{t('This message was deleted')}</i>:m.body&&<span className="bubble-body" dir="auto"><LinkedText text={m.body}/></span>}
     <span className="msg-meta">{m.starred&&<Star size={11} fill="currentColor"/>}{m.edited&&!m.deleted&&t('Edited')+' '}{clock(m.created)}{mine&&(delivery==='sending'?<Clock3 size={14}/>:delivery==='failed'?<AlertCircle size={14}/>:delivery==='sent'?<Check size={14}/>:deliveredAll||readAll?<CheckCheck className={readAll?'read':''} size={16}/>:<Check size={14}/>)}</span>
     {m.reactions.length>0&&<button className="reactions" onClick={open} aria-label={t('Reactions')}>{[...new Set(m.reactions.map(x=>x.emoji))].join(' ')}{m.reactions.length>1&&' '+count(m.reactions.length)}</button>}
@@ -80,7 +81,11 @@ export function Thread({room,back,quoted}:{room:Room;back:()=>void;quoted:Messag
   const [outbox,setOutbox]=useState<Outgoing[]>([]);
   const sendingRef=useRef(false);
   const displayItems=[...items,...outbox.filter(p=>!items.some(m=>m.id===p.message.id)).map(p=>p.message)];
-  const visiblePhotos=displayItems.filter(m=>!m.deleted&&m.file?.type.startsWith('image/')).map(m=>({id:m.file!.id,file:m.file!,sender:data.people.find(p=>p.id===m.sender)?.name||'',created:m.created}));
+  // The sequence contains EVERY visible message, including non-audio posts.
+  // Auto-advance only when the very next post is also a voice message.
+  useEffect(()=>{voiceEngine.updateSequence(room.id,makeVoiceQueue(displayItems,room.id),!needle);},[room.id,items,outbox,needle]);
+  useEffect(()=>()=>voiceEngine.leaveRoom(room.id),[room.id]);
+  const visiblePhotos=displayItems.filter(m=>!m.deleted&&!m.system&&m.file?.type.startsWith('image/')).map(m=>({id:m.file!.id,file:m.file!,sender:data.people.find(p=>p.id===m.sender)?.name||data.me.name,senderId:m.sender,created:m.created,message:m}));
   useEffect(()=>{setOutbox(prev=>{const next=prev.filter(p=>!items.some(m=>m.id===p.message.id));return next.length===prev.length?prev:next;});},[items,outbox]);
   // Keep the viewport at the last message until the user deliberately scrolls up.
   // Images, video metadata, keyboard opening and orientation changes can all
@@ -194,6 +199,26 @@ export function Thread({room,back,quoted}:{room:Room;back:()=>void;quoted:Messag
     return()=>{stopped=true;};
   },[room.id,revision,needle]);
   useEffect(()=>{if(quoted?.room===room.id){setQuote(quoted);input.current?.focus();}},[quoted,room.id]);
+  // Navigate from the All media dialog to the exact message, including a photo
+  // that was not in the last page of the conversation history.
+  useEffect(()=>{
+    if(!historyReady||busy||needle)return;
+    let target:{room:string;id:string;seq:number}|null=null;
+    try{const raw=sessionStorage.getItem('sora-photo-focus');if(raw)target=JSON.parse(raw);}catch{}
+    if(!target||target.room!==room.id)return;
+    const found=items.some(m=>m.id===target!.id);
+    if(found){
+      try{sessionStorage.removeItem('sora-photo-focus');}catch{}
+      requestAnimationFrame(()=>{
+        const node=Array.from(flow.current?.querySelectorAll<HTMLElement>('[data-message-id]')||[]).find(el=>el.dataset.messageId===target!.id);
+        if(!node)return;
+        near.current=false;node.scrollIntoView({block:'center',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+        node.classList.add('sora-photo-message-highlight');window.setTimeout(()=>node.classList.remove('sora-photo-message-highlight'),1900);
+      });
+    }else if(more&&items[0]&&items[0].seq>target.seq){void older().catch(()=>{try{sessionStorage.removeItem('sora-photo-focus');}catch{}});}
+    else{try{sessionStorage.removeItem('sora-photo-focus');}catch{}}
+  },[room.id,items,historyReady,more,busy,needle]);
+
   const last=items.at(-1);
   useEffect(()=>{
     if(!last||needle)return;
@@ -276,7 +301,7 @@ export function Thread({room,back,quoted}:{room:Room;back:()=>void;quoted:Messag
         live.getTracks().forEach(track=>track.stop());return;
       }
       stream.current=live;
-      const mime=['audio/webm;codecs=opus','audio/mp4;codecs=mp4a.40.2','audio/mp4','audio/webm','audio/ogg;codecs=opus']
+      const mime=['audio/mp4;codecs=mp4a.40.2','audio/mp4','audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus']
         .find(m=>MediaRecorder.isTypeSupported(m));
       const chunks:BlobPart[]=[];
       const instance=new MediaRecorder(live,mime?{mimeType:mime}:{});
@@ -385,7 +410,14 @@ export function Thread({room,back,quoted}:{room:Room;back:()=>void;quoted:Messag
     <div className="thread-tools">{(room.kind==='direct'||room.kind==='group')&&<span className="call-pair"><IconButton icon={Video} label="Video call" disabled={!connected} action={()=>startCall(room.id,true)}/><IconButton icon={Phone} label="Voice call" disabled={!connected} action={()=>startCall(room.id,false)}/></span>}<IconButton icon={Search} label="Search messages" className="desktop-only" action={()=>{setSearch(!search);setNeedle('');}}/><IconButton icon={Ellipsis} label="More" className="thread-dots" action={()=>dialog({kind:'room-menu',id:room.id})}/></div></header>
     {search&&<div className="thread-search"><Search size={16}/><input autoFocus aria-label={t('Search messages')} placeholder={t('Search messages')} value={needle} onChange={e=>{oldest.current=0;setNeedle(e.target.value);}}/><IconButton icon={X} label="Close" action={()=>{setSearch(false);setNeedle('');}}/></div>}
     <div className="timeline-area"><div className="timeline" ref={list} onScroll={onTimelineScroll} onWheel={()=>{smoothJump.current=false;}} onTouchStart={()=>{smoothJump.current=false;}} onPointerDown={()=>{smoothJump.current=false;}}><div className="timeline-flow" ref={flow}>{more&&<button className="older" disabled={busy} onClick={()=>run(older)}>{t('Load earlier messages')}</button>}{!items.length&&<div className="timeline-empty"><span>{t(needle?'No results':'Send the first message.')}</span></div>}{displayItems.map(m=>{const date=day(m.created),show=prev!==date;prev=date;const outgoing=outbox.find(p=>p.message.id===m.id);return <React.Fragment key={m.id}>{show&&<div className="date-pill">{date}</div>}<Bubble m={m} group={room.kind==='group'} delivery={outgoing?.status} onPhotoOpen={setOpenedPhoto} open={()=>{if(!outgoing&&!m.deleted&&!m.system)dialog({kind:'message',message:m});}}/>{outgoing&&<div className={'outgoing-state '+outgoing.status} role="status">{outgoing.status==='sending'?t('Sending…'):outgoing.status==='sent'?t('Sent'): <button type="button" onClick={()=>{setOutbox(prev=>prev.filter(p=>p.client!==outgoing.client));run(()=>send(outgoing.file,outgoing.name,outgoing));}}>{t('Retry')}</button>}</div>}</React.Fragment>;})}<div ref={bottom}/></div></div>{showJump&&<button type="button" className="scroll-to-latest" onClick={jumpToLatest} title={t('Jump to latest message')} aria-label={t('Jump to latest message')}><ArrowDown size={22} strokeWidth={2}/></button>}</div>
-    {openedPhoto&&<PhotoViewer photos={visiblePhotos} initialId={openedPhoto} close={()=>setOpenedPhoto(null)}/>}
+    {openedPhoto&&<PhotoViewer photos={visiblePhotos} initialId={openedPhoto} close={()=>setOpenedPhoto(null)}
+      onReply={message=>{setOpenedPhoto(null);setQuote(message);requestAnimationFrame(()=>input.current?.focus({preventScroll:true}));}}
+      onGoToMessage={id=>{setOpenedPhoto(null);requestAnimationFrame(()=>{
+        const node=Array.from(flow.current?.querySelectorAll<HTMLElement>('[data-message-id]')||[]).find(el=>el.dataset.messageId===id);
+        if(!node)return;
+        near.current=false;node.scrollIntoView({block:'center',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+        node.classList.add('sora-photo-message-highlight');window.setTimeout(()=>node.classList.remove('sora-photo-message-highlight'),1900);
+      });}}/>}
     {writable?<div className="compose-area"><input type="file" ref={uploadRef} hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)run(()=>send(f,f.name));}}/>
     {quote&&<div className="reply-bar"><Reply size={18}/><span><b>{data.people.find(p=>p.id===quote.sender)?.name}</b><small>{messageLabel(quote)}</small></span><IconButton icon={X} label="Cancel" action={()=>setQuote(null)}/></div>}
     {pop&&<><button className="menu-catcher" onClick={()=>setPop('')} aria-label={t('Close')}/><div className={'compose-pop '+(pop==='emoji'?'emoji-grid':'menu')}>{pop==='emoji'?[...reactionSet,'😊','👋','✨','🎂','☕','🌿','⭐','🚀'].map(e=><button key={e} onClick={()=>{setDraft(s=>s+e);setPop('');input.current?.focus();}}>{e}</button>):<><button onClick={()=>selectFile('image/*,video/*')}><ImageIcon/>{t('Photo or video')}</button><button onClick={()=>selectFile('*/*')}><FileText/>{t('Document')}</button><button onClick={()=>selectFile('image/*',true)}><Camera/>{t('Camera')}</button></>}</div></>}

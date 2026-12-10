@@ -1,4 +1,4 @@
-const cacheName='sorachat-workspace-2-90ca4f63296410';
+const cacheName='sorachat-workspace-2-cbabaa6ea491e6';
 const assets=['/','/appearance.js','/assets/app.js','/assets/app.css','/assets/fonts/Vazir.woff2','/icon.svg','/icon-192.png','/icon-512.png','/wallpaper.svg','/night.svg','/manifest.webmanifest'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(assets)).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('sorachat-')&&k!==cacheName).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
